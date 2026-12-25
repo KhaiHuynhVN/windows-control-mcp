@@ -16,7 +16,9 @@ pub use cursor_reader::CursorReader;
 pub use frame_comparer::FrameComparer;
 pub use image_encoder::ImageEncoder;
 pub use keep_awake::KeepAwake;
-pub use models::{Cursor, Detail, EncodedImage, Frame, Monitor, Zoom};
+pub use models::{
+    Cursor, Detail, EncodedImage, Frame, FrameChange, Monitor, Patience, Stability, Zoom,
+};
 pub use monitors::Monitors;
 pub use screen_capturer::ScreenCapturer;
 pub use stability_watcher::StabilityWatcher;

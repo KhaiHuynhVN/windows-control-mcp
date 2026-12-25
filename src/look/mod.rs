@@ -6,6 +6,6 @@ mod scene_finder;
 
 pub use helpers::describe_window;
 pub use looker::Looker;
-pub use models::LookRequest;
+pub use models::{EarlierPicture, LookRequest};
 pub use scene_capturer::SceneCapturer;
 pub use scene_finder::SceneFinder;

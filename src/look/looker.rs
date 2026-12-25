@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 
 use super::helpers::{
-    describe_content, describe_element, describe_matching_lines, describe_monitor,
+    describe_change, describe_content, describe_element, describe_matching_lines, describe_monitor,
     describe_surroundings, describe_view, describe_window, describe_written_text,
 };
-use super::models::{Include, LookRequest};
+use super::models::{EarlierPicture, Include, LookRequest};
 use super::scene_capturer::SceneCapturer;
 use super::scene_finder::SceneFinder;
 use crate::clipboard::{Clipboard, ClipboardContent};
@@ -17,7 +17,7 @@ use crate::element::{ElementActor, ElementId, ElementQuery, MainText, UiElement}
 use crate::geometry::Area;
 use crate::ocr::TextRecognizer;
 use crate::report::Report;
-use crate::screen::{CursorReader, Detail, Frame, ImageEncoder, Monitors, Zoom};
+use crate::screen::{CursorReader, Detail, Frame, FrameComparer, ImageEncoder, Monitors, Zoom};
 use crate::view::{Scene, View};
 use crate::window::{WindowController, WindowFinder, WindowInfo};
 
@@ -50,13 +50,23 @@ impl Looker {
         }
         if include.iter().any(|part| Self::VISUAL_PARTS.contains(part)) {
             let scene = SceneFinder::find(desktop, request)?;
-            report.append(Self::look_at(desktop, scene, &include, request)?);
+            report.append(Self::look_at(desktop, scene, &include, request, None)?);
         }
         Ok(report)
     }
 
-    pub fn picture(desktop: &mut Desktop, scene: Scene) -> Result<Report> {
-        Self::look_at(desktop, scene, &[Include::Image], &LookRequest::default())
+    pub fn picture(
+        desktop: &mut Desktop,
+        scene: Scene,
+        earlier: Option<&EarlierPicture>,
+    ) -> Result<Report> {
+        Self::look_at(
+            desktop,
+            scene,
+            &[Include::Image],
+            &LookRequest::default(),
+            earlier,
+        )
     }
 
     fn look_at(
@@ -64,6 +74,7 @@ impl Looker {
         scene: Scene,
         include: &[Include],
         request: &LookRequest,
+        earlier: Option<&EarlierPicture>,
     ) -> Result<Report> {
         let needs_pixels = include.contains(&Include::Image) || include.contains(&Include::Ocr);
         let frame = needs_pixels
@@ -92,6 +103,15 @@ impl Looker {
                 CursorReader::read().as_ref(),
             ),
         ];
+        lines.extend(
+            earlier
+                .zip(frame.as_ref())
+                .filter(|(earlier, frame)| earlier.frame.area == frame.area)
+                .map(|(earlier, frame)| {
+                    let change = FrameComparer::compare(&earlier.frame, frame);
+                    describe_change(&change, &view, earlier.step_number)
+                }),
+        );
         if include.contains(&Include::Elements) {
             lines.extend(
                 Self::element_lines(desktop, &view, request.find.as_ref())

@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::fmt;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::HWND;
@@ -64,6 +66,43 @@ pub struct OpenRequest {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct StartedApp {
     pub program_name: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RunningProcess {
+    pub id: u32,
+    pub parent_id: u32,
+    pub program_name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct WorkReading {
+    pub taken_at: Instant,
+    pub processor_clock: u64,
+    pub cycles_by_process: HashMap<u32, u64>,
+}
+
+impl WorkReading {
+    pub fn cycles_since(&self, earlier: &Self) -> u64 {
+        self.cycles_by_process
+            .iter()
+            .filter_map(|(process_id, cycles)| {
+                let earlier_cycles = earlier.cycles_by_process.get(process_id)?;
+                Some(cycles.saturating_sub(*earlier_cycles))
+            })
+            .sum()
+    }
+
+    pub fn cores_used_since(&self, earlier: &Self) -> f64 {
+        let elapsed_cycles = self.processor_clock.saturating_sub(earlier.processor_clock);
+        self.cycles_since(earlier) as f64 / elapsed_cycles.max(1) as f64
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RestlessApp {
+    pub usual_cores: f64,
+    pub last_reading: WorkReading,
 }
 
 #[derive(Clone, Debug)]

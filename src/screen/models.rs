@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +65,21 @@ impl FrameChange {
             .max(watched.pixel_count() / Self::NOTICEABLE_FRACTION_DIVISOR);
         self.changed_pixels > ignored_pixels
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Patience {
+    pub quiet: Duration,
+    pub with_changes: Duration,
+    pub with_work: Duration,
+    pub in_total: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stability {
+    Stable,
+    StillWorking,
+    StillChanging,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

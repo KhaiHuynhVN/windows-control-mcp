@@ -7,7 +7,7 @@ use crate::window::{WindowController, WindowFinder, WindowState};
 pub struct SceneCapturer;
 
 impl SceneCapturer {
-    pub fn is_app_busy(scene: &Scene) -> bool {
+    pub fn is_app_frozen(scene: &Scene) -> bool {
         let shown_window = scene.window.as_ref().map(|window| window.id);
         [shown_window, WindowFinder::active_id()]
             .into_iter()

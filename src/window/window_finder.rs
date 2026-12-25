@@ -300,7 +300,7 @@ impl WindowFinder {
         }
     }
 
-    fn process_id(handle: HWND) -> u32 {
+    pub fn process_id(handle: HWND) -> u32 {
         let mut process_id = 0;
         unsafe { GetWindowThreadProcessId(handle, Some(&mut process_id)) };
         process_id

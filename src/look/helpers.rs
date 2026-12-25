@@ -1,6 +1,6 @@
 use crate::element::{CheckState, ElementInfo};
 use crate::geometry::{Area, Point};
-use crate::screen::{Cursor, Monitor};
+use crate::screen::{Cursor, FrameChange, Monitor};
 use crate::text::contains_text;
 use crate::view::View;
 use crate::window::{WindowInfo, WindowState};
@@ -40,6 +40,22 @@ pub fn describe_surroundings(
         }
     });
     format!("{active}{pointer}")
+}
+
+pub fn describe_change(change: &FrameChange, view: &View, step_number: usize) -> String {
+    let Some(area) = change.area else {
+        return format!("nothing in this picture has changed since step {step_number}");
+    };
+    let start = view.point_in_image(Point::new(area.left, area.top));
+    let end = view.point_in_image(Point::new(area.right(), area.bottom()));
+    format!(
+        "since step {step_number}, {} of this picture changed, inside [{}, {}, {}, {}]",
+        describe_share(change.changed_pixels, view.scene.area.pixel_count()),
+        start.x,
+        start.y,
+        end.x - start.x,
+        end.y - start.y
+    )
 }
 
 pub fn describe_element(element: &ElementInfo, view: &View) -> String {
@@ -157,6 +173,15 @@ pub fn describe_monitor(monitor: &Monitor) -> String {
         "monitor:{} at {}, scale {}%{primary}",
         monitor.index, monitor.area, monitor.scale_percent
     )
+}
+
+fn describe_share(part: u64, whole: u64) -> String {
+    let percent = 100.0 * part as f64 / whole as f64;
+    match percent {
+        1.0.. => format!("{percent:.0}%"),
+        0.1.. => format!("{percent:.1}%"),
+        _ => "under 0.1%".to_owned(),
+    }
 }
 
 fn describe_point(point: Point) -> String {

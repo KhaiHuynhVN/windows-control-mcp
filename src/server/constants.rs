@@ -5,7 +5,9 @@ then read the image that act returns.
 - Before clicking something small, zoom in with region and click in the enlarged image.
 - Ask for include=[\"elements\"] only when the image is not enough: icons without text, states, long \
 lists. It is slow in some large apps, and canvases, games and remote desktops have none.
-- Do not sleep blindly: use wait_for or wait_stable.
+- Do not sleep blindly: act returns its image once the app has stopped working on your last step. If it \
+says that almost nothing changed since that step, the app may be waiting for something, or the step \
+missed: use wait_for, or look again.
 - For an app that runs as administrator, act asks for administrator rights through the UAC prompt of \
 Windows, which only the user can accept.
 - The user is in charge. Esc cancels a running act: stop and ask them how to go on. While they use the \
@@ -21,7 +23,8 @@ without raising it.";
 
 pub const ACT_DESCRIPTION: &str = "\
 Control the mouse, keyboard, windows and apps. Put every step you can foresee into one call: they run \
-in order, stop at the first failure, and end with a fresh image of the same area.
+in order, stop at the first failure, and end with a fresh image of the same area, telling how much of it \
+changed since the last step that can show something.
 Mouse: move(at or by, ms), click(at, button, count, mods), mouse_down / mouse_up(at, button), \
 drag(at, to or path, button, mods, ms), scroll(at, dy, dx, mods).
 Keyboard: type(text, at, replace, method), key(keys, ms), key_down / key_up(keys).

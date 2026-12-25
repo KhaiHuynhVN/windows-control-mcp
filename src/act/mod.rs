@@ -2,6 +2,7 @@ mod act_session;
 mod condition_checker;
 mod front_window;
 mod models;
+mod scene_settler;
 mod spot_checker;
 mod step_runner;
 mod target_resolver;

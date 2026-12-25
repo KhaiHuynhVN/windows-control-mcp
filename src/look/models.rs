@@ -1,7 +1,7 @@
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use crate::screen::Detail;
+use crate::screen::{Detail, Frame};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -12,6 +12,12 @@ pub enum Include {
     Content,
     Windows,
     Clipboard,
+}
+
+#[derive(Clone, Debug)]
+pub struct EarlierPicture {
+    pub frame: Frame,
+    pub step_number: usize,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]

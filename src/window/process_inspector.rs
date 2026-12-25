@@ -68,16 +68,17 @@ impl ProcessInspector {
         Some(Self::as_number(started))
     }
 
+    pub fn program_path(process_id: u32) -> Option<String> {
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()?;
+            let path = Self::path(process);
+            let _ = CloseHandle(process);
+            path
+        }
+    }
+
     pub fn runs_same_program_as_this(process_id: u32) -> bool {
-        let program = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) }
-            .ok()
-            .and_then(|process| {
-                let path = Self::path(process);
-                unsafe {
-                    let _ = CloseHandle(process);
-                }
-                path
-            });
+        let program = Self::program_path(process_id);
         program.is_some() && program == Self::path(unsafe { GetCurrentProcess() })
     }
 

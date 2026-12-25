@@ -13,6 +13,17 @@ impl ChildWindows {
     const WPF_CLASS_PREFIX: &'static str = "HwndWrapper[";
     const CHROMIUM_PAGE_CLASS: &'static str = "Chrome_RenderWidgetHostHWND";
 
+    pub fn owner_processes(window: HWND) -> Vec<u32> {
+        let mut owners: Vec<u32> = std::iter::once(window)
+            .chain(Self::descendants(window))
+            .map(WindowFinder::process_id)
+            .filter(|&owner| owner != 0)
+            .collect();
+        owners.sort_unstable();
+        owners.dedup();
+        owners
+    }
+
     pub fn has_wpf_content(window: HWND) -> bool {
         Self::is_wpf(window) || Self::descendants(window).into_iter().any(Self::is_wpf)
     }

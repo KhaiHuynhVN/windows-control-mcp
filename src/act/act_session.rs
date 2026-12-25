@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Result, ensure};
 
@@ -6,22 +6,20 @@ use super::front_window::FrontWindow;
 use super::models::{
     ActOutcome, ActRequest, Action, BlockedStep, Focus, NeedsAdministrator, Observe, Step,
 };
+use super::scene_settler::SceneSettler;
 use super::step_runner::StepRunner;
 use super::target_resolver::TargetResolver;
 use crate::desktop::Desktop;
 use crate::input::{Hand, InputTurn, Pacer, UserGuard};
-use crate::look::{Looker, SceneCapturer, SceneFinder, describe_window};
+use crate::look::{EarlierPicture, Looker, SceneCapturer, SceneFinder, describe_window};
 use crate::report::Report;
-use crate::screen::{Detail, KeepAwake, StabilityWatcher};
+use crate::screen::{Detail, KeepAwake};
 use crate::view::{Scene, View, ViewBook};
 use crate::window::{WindowController, WindowFinder, WindowId, WindowInfo};
 
 pub struct ActSession;
 
 impl ActSession {
-    const SETTLE_QUIET: Duration = Duration::from_millis(150);
-    const SETTLE_TIMEOUT: Duration = Duration::from_millis(1200);
-
     pub fn run(
         desktop: &mut Desktop,
         request: &ActRequest,
@@ -33,6 +31,7 @@ impl ActSession {
         let _watch = UserGuard::begin_act()?;
         let pacer = Pacer::new(is_cancelled);
         pacer.checkpoint()?;
+        desktop.restless_apps.forget_those_that_rested();
 
         let requested_view = request.view.as_deref();
         let starting_view = desktop.views.find(requested_view).cloned();
@@ -68,12 +67,21 @@ impl ActSession {
             may_close_window: false,
             front: FrontWindow::starting_in(window_in_use, &ids_before),
         };
+        let last_step_that_shows = request
+            .steps
+            .iter()
+            .rposition(|step| step.action.can_change_what_app_shows());
+        let mut earlier_picture = None;
         let started_at = Instant::now();
         let mut runner = StepRunner::new(desktop, &pacer, focus);
         let mut finished_count = steps_done_before;
         let mut failure = None;
         let mut blocked_step = None;
         for (index, step) in request.steps.iter().enumerate().skip(steps_done_before) {
+            if last_step_that_shows == Some(index) {
+                earlier_picture =
+                    Self::picture_before(index + 1, request, starting_view.as_ref(), active_before);
+            }
             let Err(error) = runner.run(index + 1, step) else {
                 finished_count += 1;
                 continue;
@@ -115,6 +123,7 @@ impl ActSession {
             request.steps.len(),
             started_at.elapsed().as_secs_f64()
         ));
+        let has_run_to_the_end = failure.is_none();
         if let Some(failure) = failure {
             report.add_text(failure);
         }
@@ -141,8 +150,13 @@ impl ActSession {
             choose,
             starting_view.as_ref(),
             window_user_left,
+            agents_window,
+            earlier_picture.as_ref(),
             &pacer,
         );
+        if has_run_to_the_end && let Err(reason) = pacer.checkpoint() {
+            report.add_text(format!("after the last step, {reason:#}"));
+        }
         if let Some(window) = window_user_left() {
             desktop.views.note_window_in_use(Some(window));
         }
@@ -211,28 +225,43 @@ impl ActSession {
         choose: impl Fn() -> Observe,
         starting_view: Option<&View>,
         window_user_left: impl Fn() -> Option<WindowId>,
+        agents_window: Option<WindowId>,
+        earlier: Option<&EarlierPicture>,
         pacer: &Pacer,
     ) -> Result<Report> {
-        let find_scene =
-            |choice: Observe| Self::scene_to_observe(choice, starting_view, window_user_left());
-        let first_choice = choose();
-        if first_choice == Observe::None {
+        if choose() == Observe::None {
             return Ok(Report::default());
         }
-        Self::settle(&find_scene(first_choice)?, pacer);
-        let final_choice = choose();
-        if final_choice != first_choice {
-            Self::settle(&find_scene(final_choice)?, pacer);
+        let find_scene = || Self::scene_to_observe(choose(), starting_view, window_user_left());
+        let shown_window = |scene: &Scene| scene.window.as_ref().map(|window| window.id);
+        let first_scene = find_scene()?;
+        let mut warning = SceneSettler::let_app_finish(desktop, &first_scene, agents_window, pacer);
+        let mut scene = find_scene()?;
+        if shown_window(&scene) != shown_window(&first_scene) {
+            warning = SceneSettler::let_app_finish(desktop, &scene, agents_window, pacer);
+            scene = find_scene()?;
         }
-        let scene = find_scene(final_choice)?;
         let mut report = Report::default();
-        if SceneCapturer::is_app_busy(&scene) {
-            report.add_text(
-                "the app is still busy, so this image may show an earlier state; look again before acting",
-            );
+        if let Some(warning) = warning {
+            report.add_text(warning);
         }
-        report.append(Looker::picture(desktop, scene)?);
+        report.append(Looker::picture(desktop, scene, earlier)?);
         Ok(report)
+    }
+
+    fn picture_before(
+        step_number: usize,
+        request: &ActRequest,
+        starting_view: Option<&View>,
+        active_before: Option<WindowId>,
+    ) -> Option<EarlierPicture> {
+        let choice = Self::what_to_observe(request, starting_view, active_before, true);
+        if choice == Observe::None {
+            return None;
+        }
+        let scene = Self::scene_to_observe(choice, starting_view, None).ok()?;
+        let frame = SceneCapturer::capture(&scene).ok()?;
+        Some(EarlierPicture { frame, step_number })
     }
 
     fn scene_to_observe(
@@ -251,16 +280,6 @@ impl ActSession {
                 ),
             _ => SceneFinder::active_monitor(detail),
         }
-    }
-
-    fn settle(scene: &Scene, pacer: &Pacer) {
-        let _ = StabilityWatcher::wait(
-            || SceneCapturer::capture(scene),
-            || SceneCapturer::is_app_busy(scene),
-            Self::SETTLE_QUIET,
-            Self::SETTLE_TIMEOUT,
-            pacer,
-        );
     }
 
     fn describe_window_changes(before: &[WindowInfo], after: &[WindowInfo]) -> Option<String> {

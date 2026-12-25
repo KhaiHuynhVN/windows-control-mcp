@@ -62,7 +62,7 @@ Returns a screenshot with a view id such as `v3`. Send coordinates back together
 
 ### `act`
 
-Runs a list of steps, stops at the first failure and returns a fresh image.
+Runs a list of steps, stops at the first failure and returns a fresh image once the app has finished reacting. It also tells how much of the picture changed since the last step.
 
 | Group | Actions |
 |---|---|
@@ -97,4 +97,5 @@ Returns the moments when the picture changed and the windows that opened or clos
 
 - UAC prompts, the lock screen and copy-protected content cannot be captured or controlled.
 - You and the agent share one mouse pointer.
+- While an app waits for the network or for another program, `act` cannot tell that it has not finished; it only reports how little of the picture changed.
 - `ocr` reads only the languages installed in Windows.

@@ -93,6 +93,21 @@ impl Action {
         )
     }
 
+    pub const fn can_change_what_app_shows(self) -> bool {
+        self.uses_mouse_or_keyboard()
+            || matches!(
+                self,
+                Self::Invoke
+                    | Self::SetValue
+                    | Self::Toggle
+                    | Self::Expand
+                    | Self::Collapse
+                    | Self::Select
+                    | Self::Reveal
+                    | Self::Focus
+            )
+    }
+
     pub const fn disturbs_user(self) -> bool {
         self.uses_mouse_or_keyboard() || self.changes_window_in_front()
     }
@@ -282,7 +297,9 @@ pub struct Step {
     )]
     pub ms: Option<u64>,
 
-    #[schemars(description = "wait_stable: how long nothing may change, default 400.")]
+    #[schemars(
+        description = "wait_stable: how long nothing may change and the app must rest, default 400."
+    )]
     pub quiet_ms: Option<u64>,
 
     #[schemars(

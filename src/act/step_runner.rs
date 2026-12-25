@@ -9,14 +9,15 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::condition_checker::ConditionChecker;
 use super::models::{Action, Condition, Focus, NeedsAdministrator, Step};
+use super::scene_settler::SceneSettler;
 use super::target_resolver::TargetResolver;
 use crate::clipboard::Clipboard;
 use crate::desktop::Desktop;
 use crate::element::{ElementActor, UiElement};
 use crate::input::{Hand, Pacer};
-use crate::look::{LookRequest, Looker, SceneCapturer, SceneFinder};
+use crate::look::{LookRequest, Looker, SceneFinder};
 use crate::report::Report;
-use crate::screen::StabilityWatcher;
+use crate::screen::Stability;
 use crate::view::Scene;
 use crate::window::{WindowController, WindowFinder, WindowInfo};
 
@@ -245,8 +246,8 @@ impl<'session> StepRunner<'session> {
     }
 
     fn wait_until_stable(&mut self, step: &Step) -> Result<()> {
-        let (desktop, focus) = (&*self.desktop, self.focus);
-        let scene = || {
+        let focus = self.focus;
+        let find_scene = |desktop: &Desktop| {
             let Some(region) = step.region else {
                 return TargetResolver::scene_in_focus(desktop, focus);
             };
@@ -258,15 +259,22 @@ impl<'session> StepRunner<'session> {
             })
         };
         let timeout = Self::timeout(step);
-        let is_stable = StabilityWatcher::wait(
-            || SceneCapturer::capture(&scene()?),
-            || scene().is_ok_and(|scene| SceneCapturer::is_app_busy(&scene)),
+        let stability = SceneSettler::wait_until_stable(
+            self.desktop,
+            find_scene,
+            focus.front.working_window(),
             Duration::from_millis(step.quiet_ms.unwrap_or(Self::DEFAULT_QUIET_MS)),
             timeout,
             self.pacer,
         )?;
-        if !is_stable {
-            self.note(format!("still changing after {} ms", timeout.as_millis()));
+        match stability {
+            Stability::Stable => {}
+            Stability::StillWorking => {
+                self.note("nothing moves any more, but the app is still busy");
+            }
+            Stability::StillChanging => {
+                self.note(format!("still changing after {} ms", timeout.as_millis()));
+            }
         }
         Ok(())
     }
@@ -300,8 +308,17 @@ impl<'session> StepRunner<'session> {
         } else {
             TargetResolver::scene_in_focus(self.desktop, self.focus)?
         };
-        let picture = Looker::picture(self.desktop, scene)?;
+        let warning = SceneSettler::let_app_finish(
+            self.desktop,
+            &scene,
+            self.focus.front.working_window(),
+            self.pacer,
+        );
+        let picture = Looker::picture(self.desktop, scene, None)?;
         self.note("picture");
+        if let Some(warning) = warning {
+            self.note(warning);
+        }
         self.report.append(picture);
         Ok(())
     }
