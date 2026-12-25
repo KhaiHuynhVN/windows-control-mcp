@@ -1,0 +1,100 @@
+# windows-control-mcp
+
+MCP server that lets AI agents see and control the whole Windows desktop: screen, mouse, keyboard, windows and the controls inside any app, across multiple monitors. Written in Rust, one `.exe`.
+
+> There are no per-app permission prompts. A connected agent can see and click everything on your screen.
+
+## Install
+
+Requires Rust 1.88+ (`x86_64-pc-windows-msvc`) and Visual Studio Build Tools with C++.
+
+```powershell
+git clone https://github.com/KhaiHuynhVN/windows-control-mcp.git
+cd windows-control-mcp
+cargo install --path . --locked
+```
+
+Claude Code:
+
+```powershell
+claude mcp add --scope user windows-control -- windows-control-mcp
+```
+
+Other clients:
+
+```json
+{
+  "mcpServers": {
+    "windows-control": { "command": "windows-control-mcp" }
+  }
+}
+```
+
+The `.exe` needs nothing else to run. On another 64-bit PC with Windows 10 (version 2004 or later) or Windows 11, copy it over and use its full path as the command.
+
+## You stay in charge
+
+The pointer turns orange while the agent is in control.
+
+| You | The agent |
+|---|---|
+| use the mouse or keyboard | waits until you stop, then continues |
+| press `Esc` | stops at once and releases every key and button |
+| switch to another window, or click into the app while it types | stops and reports how much was typed |
+| press `Ctrl+Alt+Esc` | is blocked until you press it again |
+
+To control an app that runs as administrator, the server asks for the same rights through the Windows UAC prompt. If you turned UAC prompts off, Windows grants them without asking.
+
+## Tools
+
+### `look`
+
+Returns a screenshot with a view id such as `v3`. Send coordinates back together with the id of the image they were read from.
+
+| Parameter | Value |
+|---|---|
+| `target` | `screen` (default), `all`, `monitor:2`, `active`, `taskbar`, a window id, title or process name, an element id |
+| `region`, `view` | zoom into `[x, y, width, height]` of an earlier image |
+| `include` | `image`, `elements`, `ocr`, `content`, `windows`, `clipboard` |
+| `find` | keep only matching elements or lines |
+| `start` | continue a long `content` from this character |
+| `detail` | `low`, `normal`, `high` |
+
+### `act`
+
+Runs a list of steps, stops at the first failure and returns a fresh image.
+
+| Group | Actions |
+|---|---|
+| Mouse | `move`, `click`, `mouse_down`, `mouse_up`, `drag`, `scroll` |
+| Keyboard | `type`, `key`, `key_down`, `key_up` |
+| Controls, without the mouse | `invoke`, `set_value`, `toggle`, `expand`, `collapse`, `select`, `reveal`, `focus` |
+| Waiting | `wait`, `wait_stable`, `wait_for` |
+| Windows | `open`, `activate`, `close`, `minimize`, `maximize`, `restore`, `place` |
+| Other | `copy`, `look`, `elevate` |
+
+`at` takes `[x, y]`, an element id such as `e12`, or a visible label such as `Save`. Every step also accepts `when`, `until`, `times` and `optional`.
+
+Steps stay in the window the agent looked at, opened or activated. If that window closes, the next step stops instead of landing in another app.
+
+```json
+{
+  "steps": [
+    { "do": "open", "app": "notepad" },
+    { "do": "type", "text": "Hello" },
+    { "do": "key", "keys": "ctrl+s" },
+    { "do": "wait_for", "until": { "active": "Save As" } }
+  ],
+  "observe": "active"
+}
+```
+
+### `watch`
+
+Returns the moments when the picture changed and the windows that opened or closed. `mode` is `now` (default), or `start`, `read` and `stop` to record in the background.
+
+## Limits
+
+- UAC prompts, the lock screen and copy-protected content cannot be captured or controlled.
+- You and the agent share one mouse pointer.
+- `ocr` reads only the languages installed in Windows.
