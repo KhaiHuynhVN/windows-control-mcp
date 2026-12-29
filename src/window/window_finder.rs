@@ -6,10 +6,10 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
-    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, RealGetWindowClassW, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
+    GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, RealGetWindowClassW, WS_CAPTION,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -97,6 +97,13 @@ impl WindowFinder {
     pub fn active_id() -> Option<WindowId> {
         let handle = unsafe { GetForegroundWindow() };
         (!handle.is_invalid()).then(|| handle.into())
+    }
+
+    pub fn is_part_of_shell(id: WindowId) -> bool {
+        let belongs_to_taskbar =
+            || Self::process_id(id.handle()) == Self::process_id(unsafe { GetShellWindow() });
+        !Self::has_taskbar_button(id)
+            && (Self::class_name(id.handle()) == Self::CORE_WINDOW_CLASS || belongs_to_taskbar())
     }
 
     pub fn describe(id: WindowId) -> Result<WindowInfo> {

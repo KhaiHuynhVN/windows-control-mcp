@@ -342,4 +342,7 @@ pub struct ActRequest {
         description = "true: keys and buttons still held at the end stay held for the next call. Default false."
     )]
     pub keep_held: Option<bool>,
+
+    #[schemars(description = "The mouse moves beautifully as it travels.")]
+    pub human_mouse: Option<bool>,
 }

@@ -8,27 +8,33 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_RETURN, VK_TAB,
+    MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_ESCAPE, VK_MENU,
+    VK_RETURN, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SM_SWAPBUTTON, WHEEL_DELTA,
     XBUTTON1, XBUTTON2,
 };
 
+use super::chance::Chance;
 use super::constants::{EXTENDED_KEYS, KEY_WITHOUT_MEANING};
+use super::even_motion::EvenMotion;
+use super::human_motion::HumanMotion;
 use super::key_parser::KeyParser;
-use super::models::{FinishedClick, Hand, KeyChord, MouseButton};
+use super::models::{FinishedClick, Hand, KeyChord, Motion, MouseButton};
 use super::pacer::Pacer;
 use super::user_guard::{PointerReservation, UserGuard};
-use crate::geometry::Point;
+use crate::geometry::{Point, Route};
 use crate::screen::Monitors;
 
 #[derive(Default)]
 pub struct InputDriver {
     pointer: Option<Point>,
+    moves_like_human: bool,
     held_buttons: Vec<MouseButton>,
     held_keys: Vec<VIRTUAL_KEY>,
     last_click: Option<FinishedClick>,
+    buttons_used_at: Option<Instant>,
 }
 
 impl InputDriver {
@@ -38,8 +44,13 @@ impl InputDriver {
     const PRESS_DURATION: Duration = Duration::from_millis(20);
     const GAP_BETWEEN_CLICKS: Duration = Duration::from_millis(60);
     const DRAG_DWELL: Duration = Duration::from_millis(60);
+    const USUAL_DRAG_DURATION: Duration = Duration::from_millis(300);
+    const SECONDS_HUMANS_LINGER: [f64; 2] = [0.0, 0.10];
+    const SECONDS_HUMANS_PRESS: [f64; 2] = [0.06, 0.13];
     const MOUSE_TO_KEY_RELEASE: Duration = Duration::from_millis(50);
     const MOTION_INTERVAL: Duration = Duration::from_millis(8);
+    const LONGEST_STEP: Duration = Duration::from_millis(20);
+    const TIME_FOR_APPS_TO_SEE_CORNER: Duration = Duration::from_millis(17);
     const WHEEL_INTERVAL: Duration = Duration::from_millis(12);
     const ABSOLUTE_RANGE: i64 = 65_536;
 
@@ -59,28 +70,53 @@ impl InputDriver {
         self.pointer = None;
     }
 
+    pub const fn move_like_human(&mut self, is_wanted: bool) {
+        self.moves_like_human = is_wanted;
+    }
+
+    pub const fn moves_like_human(&self) -> bool {
+        self.moves_like_human
+    }
+
     pub fn approach(
         &mut self,
         destination: Option<Point>,
         pacer: &Pacer,
     ) -> Result<PointerReservation> {
         let interference = pacer.give_way(Hand::Mouse)?;
-        let reservation = UserGuard::reserve_pointer();
         let place_before_user_moved = self.pointer.filter(|_| interference.has_moved_pointer);
-        if let Some(point) = destination.or(place_before_user_moved) {
+        let goal = destination.or(place_before_user_moved);
+        if self.moves_like_human
+            && let Some(point) = goal
+        {
+            self.stroll_to(point, None, pacer)?;
+        }
+        let reservation = UserGuard::reserve_pointer();
+        if let Some(point) = goal {
             self.move_to(point)?;
         }
         Ok(reservation)
     }
 
+    pub fn travel_to(
+        &mut self,
+        destination: Point,
+        wanted: Option<Duration>,
+        pacer: &Pacer,
+    ) -> Result<()> {
+        Self::ensure_on_desktop(destination)?;
+        if self.moves_like_human {
+            pacer.give_way(Hand::Mouse)?;
+            return self.stroll_to(destination, wanted, pacer);
+        }
+        let _reserved = self.approach(None, pacer)?;
+        let route = Route::between(Self::cursor(), destination);
+        self.trace(route, wanted, Duration::ZERO, pacer)
+    }
+
     pub fn move_to(&mut self, point: Point) -> Result<()> {
+        Self::ensure_on_desktop(point)?;
         let desktop = Monitors::whole_desktop();
-        ensure!(
-            desktop.contains(point),
-            "point {},{} is outside every monitor",
-            point.x,
-            point.y
-        );
         let normalize = |position: i32, size: i32| {
             let size = i64::from(size);
             ((i64::from(position) * Self::ABSOLUTE_RANGE + size - 1) / size) as i32
@@ -97,14 +133,14 @@ impl InputDriver {
     }
 
     pub fn click(&mut self, button: MouseButton, count: u32, pacer: &Pacer) -> Result<()> {
-        pacer.pause(Self::HOVER_BEFORE_PRESS)?;
+        pacer.pause(self.time_to_hover(Self::HOVER_BEFORE_PRESS))?;
         self.keep_apart_from_last_click(count, pacer)?;
         (0..count.max(1)).try_for_each(|click| {
             if click > 0 {
-                pacer.pause(Self::GAP_BETWEEN_CLICKS)?;
+                pacer.pause(self.time_to_press(Self::GAP_BETWEEN_CLICKS))?;
             }
             self.press_button(button)?;
-            pacer.pause(Self::PRESS_DURATION)?;
+            pacer.pause(self.time_to_press(Self::PRESS_DURATION))?;
             self.release_button(button)
         })?;
         self.last_click = Some(FinishedClick {
@@ -119,58 +155,53 @@ impl InputDriver {
         &mut self,
         path: &[Point],
         button: MouseButton,
-        duration: Duration,
+        wanted: Option<Duration>,
         pacer: &Pacer,
     ) -> Result<()> {
-        let start = *path.first().context("the drag has no starting point")?;
-        self.move_to(start)?;
-        pacer.pause(Self::DRAG_DWELL)?;
+        let route = Route::through(path).context("the drag has no starting point")?;
+        path.iter().copied().try_for_each(Self::ensure_on_desktop)?;
+        self.move_to(route.start())?;
+        pacer.pause(self.time_to_hover(Self::DRAG_DWELL))?;
         self.press_button(button)?;
-        pacer.pause(Self::DRAG_DWELL)?;
-        self.glide(path, duration, pacer)?;
-        pacer.pause(Self::DRAG_DWELL)?;
+        pacer.pause(self.time_to_hover(Self::DRAG_DWELL))?;
+        self.trace(route, wanted, Self::USUAL_DRAG_DURATION, pacer)?;
+        pacer.pause(self.time_to_hover(Self::DRAG_DWELL))?;
         self.release_button(button)
     }
 
-    pub fn glide(&mut self, path: &[Point], duration: Duration, pacer: &Pacer) -> Result<()> {
-        let end = *path.last().context("the movement has no end point")?;
-        let started_at = Instant::now();
-        while started_at.elapsed() < duration {
-            let progress = started_at.elapsed().as_secs_f64() / duration.as_secs_f64();
-            self.move_to(Self::point_along(path, progress))?;
-            pacer.pause(Self::MOTION_INTERVAL)?;
-        }
-        self.move_to(end)
+    pub fn glide(&mut self, path: &[Point], wanted: Option<Duration>, pacer: &Pacer) -> Result<()> {
+        let route = Route::through(path).context("the movement has no end point")?;
+        path.iter().copied().try_for_each(Self::ensure_on_desktop)?;
+        self.trace(route, wanted, Duration::ZERO, pacer)
     }
 
     pub fn nudge(
         &mut self,
         [right, down]: [i32; 2],
-        duration: Duration,
+        wanted: Option<Duration>,
         pacer: &Pacer,
     ) -> Result<()> {
-        let started_at = Instant::now();
+        let route = Route::between(Point::new(0, 0), Point::new(right, down));
+        let motion: Box<dyn Motion> = if self.moves_like_human {
+            Box::new(HumanMotion::towards(route, wanted, Self::scale_here()))
+        } else {
+            Box::new(EvenMotion::along(route, wanted.unwrap_or_default()))
+        };
+        let mut elapsed = Duration::ZERO;
         let mut sent = Point::new(0, 0);
         loop {
-            let progress = if duration.is_zero() {
-                1.0
-            } else {
-                (started_at.elapsed().as_secs_f64() / duration.as_secs_f64()).min(1.0)
-            };
-            let reached = Point::new(
-                (f64::from(right) * progress).round() as i32,
-                (f64::from(down) * progress).round() as i32,
-            );
-            let motion = Point::new(reached.x - sent.x, reached.y - sent.y);
-            if motion != Point::new(0, 0) {
-                Self::send(&[Self::mouse_input(MOUSEEVENTF_MOVE, motion, 0)])?;
+            let moved_at = Instant::now();
+            let reached = motion.place_at(elapsed);
+            let step = Point::new(reached.x - sent.x, reached.y - sent.y);
+            if step != Point::new(0, 0) {
+                Self::send(&[Self::mouse_input(MOUSEEVENTF_MOVE, step, 0)])?;
                 sent = reached;
             }
-            if progress >= 1.0 {
+            if elapsed >= motion.duration() {
                 self.pointer = Some(Self::cursor());
                 return Ok(());
             }
-            pacer.pause(Self::MOTION_INTERVAL)?;
+            elapsed += Self::time_until_next_place(moved_at, pacer)?;
         }
     }
 
@@ -199,6 +230,7 @@ impl InputDriver {
         let (press, _, extra) = Self::button_events(button);
         Self::send(&[Self::mouse_input(press, Point::new(0, 0), extra)])?;
         self.held_buttons.push(button);
+        self.buttons_used_at = Some(Instant::now());
         UserGuard::note_agent_button(true);
         Ok(())
     }
@@ -207,8 +239,14 @@ impl InputDriver {
         let (_, release, extra) = Self::button_events(button);
         self.held_buttons.retain(|held| *held != button);
         let outcome = Self::send(&[Self::mouse_input(release, Point::new(0, 0), extra)]);
+        self.buttons_used_at = Some(Instant::now());
         UserGuard::note_agent_button(!self.held_buttons.is_empty());
         outcome
+    }
+
+    pub fn time_since_buttons_were_used(&self) -> Duration {
+        self.buttons_used_at
+            .map_or(Duration::MAX, |moment| moment.elapsed())
     }
 
     pub fn press_key(&mut self, key: VIRTUAL_KEY) -> Result<()> {
@@ -291,6 +329,123 @@ impl InputDriver {
         )]);
     }
 
+    pub fn switch_to_next_window() {
+        let [press_alt, release_alt] = Self::key_tap(VK_MENU, UserGuard::AGENT_INPUT_MARK);
+        let [press_escape, release_escape] = Self::key_tap(VK_ESCAPE, UserGuard::AGENT_INPUT_MARK);
+        let _ = Self::send(&[press_alt, press_escape, release_escape, release_alt]);
+    }
+
+    fn stroll_to(&mut self, goal: Point, wanted: Option<Duration>, pacer: &Pacer) -> Result<()> {
+        Self::ensure_on_desktop(goal)?;
+        while Self::cursor() != goal {
+            let route = Route::between(Self::cursor(), goal);
+            let motion = if self.held_buttons.is_empty() {
+                HumanMotion::towards(route, wanted, Self::scale_here())
+            } else {
+                HumanMotion::tracing(route, wanted, Self::scale_here())
+            };
+            let has_arrived = {
+                let _travelling = UserGuard::begin_pointer_travel();
+                self.follow(&motion, pacer, Self::is_user_reaching_for_mouse)?
+            };
+            if has_arrived {
+                break;
+            }
+            pacer.give_way(Hand::Mouse)?;
+        }
+        Ok(())
+    }
+
+    fn trace(
+        &mut self,
+        route: Route,
+        wanted: Option<Duration>,
+        usual: Duration,
+        pacer: &Pacer,
+    ) -> Result<()> {
+        let motion: Box<dyn Motion> = if self.moves_like_human {
+            Box::new(HumanMotion::tracing(route, wanted, Self::scale_here()))
+        } else {
+            Box::new(EvenMotion::along(route, wanted.unwrap_or(usual)))
+        };
+        self.follow(&*motion, pacer, || false).map(|_| ())
+    }
+
+    fn follow(
+        &mut self,
+        motion: &dyn Motion,
+        pacer: &Pacer,
+        must_give_way: impl Fn() -> bool,
+    ) -> Result<bool> {
+        let desktop = Monitors::whole_desktop();
+        let mut elapsed = Duration::ZERO;
+        let mut travelled = 0.0;
+        loop {
+            let place = desktop.nearest_point_to(motion.place_at(elapsed));
+            let distance = motion.distance_at(elapsed);
+            let corners = motion.route().corners_cut_between(travelled, distance);
+            self.turn_at(&corners, pacer)?;
+            travelled = distance.max(travelled);
+            let moved_at = Instant::now();
+            self.move_to(place)?;
+            if elapsed >= motion.duration() {
+                return Ok(true);
+            }
+            elapsed += Self::time_until_next_place(moved_at, pacer)?;
+            if must_give_way() {
+                return Ok(false);
+            }
+        }
+    }
+
+    fn turn_at(&mut self, corners: &[Point], pacer: &Pacer) -> Result<()> {
+        corners.iter().try_for_each(|&corner| {
+            self.move_to(corner)?;
+            pacer.pause(Self::TIME_FOR_APPS_TO_SEE_CORNER)
+        })
+    }
+
+    fn time_until_next_place(moved_at: Instant, pacer: &Pacer) -> Result<Duration> {
+        pacer.pause(Self::MOTION_INTERVAL)?;
+        Ok(moved_at.elapsed().min(Self::LONGEST_STEP))
+    }
+
+    fn is_user_reaching_for_mouse() -> bool {
+        !UserGuard::is_agent_holding_button() && !UserGuard::is_out_of_the_way(Hand::Mouse)
+    }
+
+    fn time_to_hover(&self, usual: Duration) -> Duration {
+        if self.moves_like_human {
+            let extra = Chance::new().between(Self::SECONDS_HUMANS_LINGER);
+            usual + Duration::from_secs_f64(extra)
+        } else {
+            usual
+        }
+    }
+
+    fn time_to_press(&self, usual: Duration) -> Duration {
+        if self.moves_like_human {
+            let unhurried = Chance::new().between(Self::SECONDS_HUMANS_PRESS);
+            Duration::from_secs_f64(unhurried).min(Self::double_click_time() / 4)
+        } else {
+            usual
+        }
+    }
+
+    fn scale_here() -> u32 {
+        Monitors::scale_percent_at(Self::cursor())
+    }
+
+    fn ensure_on_desktop(point: Point) -> Result<()> {
+        ensure!(
+            Monitors::whole_desktop().contains(point),
+            "point {},{} is outside every monitor",
+            point.x,
+            point.y
+        );
+        Ok(())
+    }
+
     fn while_holding(
         &mut self,
         keys: &[VIRTUAL_KEY],
@@ -338,32 +493,11 @@ impl InputDriver {
         Ok(())
     }
 
-    fn point_along(path: &[Point], progress: f64) -> Point {
-        let lengths: Vec<f64> = path
-            .windows(2)
-            .map(|leg| f64::from(leg[1].x - leg[0].x).hypot(f64::from(leg[1].y - leg[0].y)))
-            .collect();
-        let mut remaining = lengths.iter().sum::<f64>() * progress.clamp(0.0, 1.0);
-        for (leg, &length) in path.windows(2).zip(&lengths) {
-            if remaining <= length && length > 0.0 {
-                let share = remaining / length;
-                let between =
-                    |from: i32, to: i32| from + (f64::from(to - from) * share).round() as i32;
-                return Point::new(between(leg[0].x, leg[1].x), between(leg[0].y, leg[1].y));
-            }
-            remaining -= length;
-        }
-        path[path.len() - 1]
-    }
-
     fn events_that_make_input_methods_forget_unfinished_word() -> [INPUT; 2] {
-        [KEYBD_EVENT_FLAGS::default(), KEYEVENTF_KEYUP].map(|direction| {
-            Self::key_input(
-                KEY_WITHOUT_MEANING,
-                direction,
-                UserGuard::AGENT_KEY_FOR_OTHER_HOOKS_ONLY_MARK,
-            )
-        })
+        Self::key_tap(
+            KEY_WITHOUT_MEANING,
+            UserGuard::AGENT_KEY_FOR_OTHER_HOOKS_ONLY_MARK,
+        )
     }
 
     fn character_events(character: char) -> Vec<INPUT> {
@@ -373,9 +507,7 @@ impl InputDriver {
             _ => None,
         };
         if let Some(key) = key {
-            return [KEYBD_EVENT_FLAGS::default(), KEYEVENTF_KEYUP]
-                .map(|direction| Self::key_input(key, direction, UserGuard::AGENT_INPUT_MARK))
-                .to_vec();
+            return Self::key_tap(key, UserGuard::AGENT_INPUT_MARK).to_vec();
         }
         let mut units = [0u16; 2];
         character
@@ -419,6 +551,11 @@ impl InputDriver {
                 },
             },
         }
+    }
+
+    fn key_tap(key: VIRTUAL_KEY, mark: usize) -> [INPUT; 2] {
+        [KEYBD_EVENT_FLAGS::default(), KEYEVENTF_KEYUP]
+            .map(|direction| Self::key_input(key, direction, mark))
     }
 
     fn key_input(key: VIRTUAL_KEY, direction: KEYBD_EVENT_FLAGS, mark: usize) -> INPUT {

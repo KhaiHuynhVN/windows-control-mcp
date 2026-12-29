@@ -42,6 +42,8 @@ pub struct ActWatch {
 
 pub struct PointerReservation;
 
+pub struct PointerTravel;
+
 impl UserGuard {
     pub const AGENT_INPUT_MARK: usize = 0x5743_4D43;
     pub const AGENT_KEY_FOR_APP_ONLY_MARK: usize = 0x5743_4D44;
@@ -79,6 +81,7 @@ impl UserGuard {
         STATE.has_taken_hands.store(false, SeqCst);
         STATE.window_left_in_front.store(0, SeqCst);
         STATE.is_pointer_reserved.store(false, SeqCst);
+        STATE.is_pointer_travelling.store(false, SeqCst);
         STATE.has_user_moved.store(false, SeqCst);
         STATE.has_user_clicked.store(false, SeqCst);
         STATE.has_user_typed.store(false, SeqCst);
@@ -160,6 +163,11 @@ impl UserGuard {
     pub fn reserve_pointer() -> PointerReservation {
         STATE.is_pointer_reserved.store(true, SeqCst);
         PointerReservation
+    }
+
+    pub fn begin_pointer_travel() -> PointerTravel {
+        STATE.is_pointer_travelling.store(true, SeqCst);
+        PointerTravel
     }
 
     pub fn note_agent_button(is_held: bool) {
@@ -284,11 +292,14 @@ impl UserGuard {
     }
 
     fn must_hold_back_mouse(event: &MSLLHOOKSTRUCT, message: u32) -> bool {
-        let is_reserved =
-            STATE.is_pointer_reserved.load(SeqCst) || STATE.is_agent_holding_button.load(SeqCst);
+        let is_travelling = STATE.is_pointer_travelling.load(SeqCst);
+        let is_reserved = is_travelling
+            || STATE.is_pointer_reserved.load(SeqCst)
+            || STATE.is_agent_holding_button.load(SeqCst);
+        let is_noticed = is_travelling || !is_reserved;
         if message == WM_MOUSEMOVE {
             let is_physical = event.flags & LLMHF_INJECTED == 0;
-            if is_physical && !is_reserved {
+            if is_physical && is_noticed {
                 Self::note_travel(event.pt);
             }
             return is_physical && is_reserved;
@@ -303,7 +314,7 @@ impl UserGuard {
             WM_XBUTTONDOWN => (Self::EXTRA_BUTTONS, true),
             WM_XBUTTONUP => (Self::EXTRA_BUTTONS, false),
             _ => {
-                if !is_reserved {
+                if is_noticed {
                     STATE.last_user_move_ms.store(Self::now_ms(), SeqCst);
                 }
                 return is_reserved;
@@ -315,6 +326,9 @@ impl UserGuard {
         }
         if is_press && is_reserved {
             STATE.held_back_buttons.fetch_or(button, SeqCst);
+            if is_travelling {
+                STATE.last_user_click_ms.store(Self::now_ms(), SeqCst);
+            }
             return true;
         }
         if is_press {
@@ -449,6 +463,7 @@ impl Drop for ActWatch {
         STATE.is_acting.store(false, SeqCst);
         STATE.has_taken_hands.store(false, SeqCst);
         STATE.is_pointer_reserved.store(false, SeqCst);
+        STATE.is_pointer_travelling.store(false, SeqCst);
         AgentPointer::hide();
     }
 }
@@ -456,5 +471,11 @@ impl Drop for ActWatch {
 impl Drop for PointerReservation {
     fn drop(&mut self) {
         STATE.is_pointer_reserved.store(false, SeqCst);
+    }
+}
+
+impl Drop for PointerTravel {
+    fn drop(&mut self) {
+        STATE.is_pointer_travelling.store(false, SeqCst);
     }
 }

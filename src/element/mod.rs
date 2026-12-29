@@ -15,5 +15,5 @@ pub use element_reader::ElementReader;
 pub use element_registry::ElementRegistry;
 pub use models::{
     CheckState, Effort, ElementId, ElementInfo, ElementQuery, FoundElement, LabelFit, LabelMatch,
-    MainText, UiElement,
+    Landmark, MainText, UiElement,
 };

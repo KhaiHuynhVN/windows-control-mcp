@@ -13,6 +13,20 @@ impl Point {
     pub const fn new(x: i32, y: i32) -> Self {
         Self { x, y }
     }
+
+    pub fn nearest_to([x, y]: [f64; 2]) -> Self {
+        Self::new(x.round() as i32, y.round() as i32)
+    }
+
+    pub fn distance_to(self, other: Self) -> f64 {
+        f64::from(other.x - self.x).hypot(f64::from(other.y - self.y))
+    }
+}
+
+impl From<Point> for [f64; 2] {
+    fn from(point: Point) -> Self {
+        [f64::from(point.x), f64::from(point.y)]
+    }
 }
 
 impl From<Point> for POINT {
@@ -79,6 +93,13 @@ impl Area {
             && point.y < self.bottom()
     }
 
+    pub fn nearest_point_to(self, point: Point) -> Point {
+        Point::new(
+            point.x.min(self.right() - 1).max(self.left),
+            point.y.min(self.bottom() - 1).max(self.top),
+        )
+    }
+
     pub fn intersection(self, other: Self) -> Option<Self> {
         let left = self.left.max(other.left);
         let top = self.top.max(other.top);
@@ -134,5 +155,122 @@ impl fmt::Display for Area {
             "{},{} {}x{}",
             self.left, self.top, self.width, self.height
         )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Route {
+    corners: Vec<Point>,
+    leg_lengths: Vec<f64>,
+}
+
+impl Route {
+    const FARTHEST_CUT_AT_CORNERS: f64 = 2.0;
+
+    pub fn through(corners: &[Point]) -> Option<Self> {
+        (!corners.is_empty()).then(|| Self {
+            corners: corners.to_vec(),
+            leg_lengths: corners
+                .windows(2)
+                .map(|leg| leg[0].distance_to(leg[1]))
+                .collect(),
+        })
+    }
+
+    pub fn between(start: Point, end: Point) -> Self {
+        Self {
+            corners: vec![start, end],
+            leg_lengths: vec![start.distance_to(end)],
+        }
+    }
+
+    pub fn length(&self) -> f64 {
+        self.leg_lengths.iter().sum()
+    }
+
+    pub const fn leg_count(&self) -> usize {
+        self.leg_lengths.len()
+    }
+
+    pub fn start(&self) -> Point {
+        self.corners[0]
+    }
+
+    pub fn end(&self) -> Point {
+        self.corners[self.corners.len() - 1]
+    }
+
+    pub fn sideways(&self) -> [f64; 2] {
+        let (start, end) = (self.start(), self.end());
+        let distance = start.distance_to(end);
+        if distance == 0.0 {
+            return [0.0; 2];
+        }
+        [
+            f64::from(start.y - end.y) / distance,
+            f64::from(end.x - start.x) / distance,
+        ]
+    }
+
+    pub fn corners_cut_between(&self, nearest: f64, farthest: f64) -> Vec<Point> {
+        let [start, end] = [nearest, farthest].map(|distance| self.place_after(distance));
+        self.leg_lengths
+            .iter()
+            .scan(0.0, |distance, length| {
+                *distance += length;
+                Some(*distance)
+            })
+            .zip(&self.corners[1..])
+            .filter(|&(distance, _)| nearest < distance && distance < farthest)
+            .fold(Vec::new(), |mut cut_corners, (_, &corner)| {
+                let last_place = cut_corners.last().copied().map_or(start, Into::into);
+                let cut = Self::distance_to_leg(corner.into(), last_place, end);
+                if cut > Self::FARTHEST_CUT_AT_CORNERS {
+                    cut_corners.push(corner);
+                }
+                cut_corners
+            })
+    }
+
+    pub fn place_after(&self, distance: f64) -> [f64; 2] {
+        let mut remaining = distance;
+        for (leg, &length) in self.corners.windows(2).zip(&self.leg_lengths) {
+            if remaining <= length && length > 0.0 {
+                return Self::part_way(leg[0], leg[1], remaining / length);
+            }
+            remaining -= length;
+        }
+        self.beyond_end(remaining)
+    }
+
+    fn beyond_end(&self, distance: f64) -> [f64; 2] {
+        let end = self.end();
+        self.corners
+            .windows(2)
+            .zip(&self.leg_lengths)
+            .rfind(|&(_, &length)| length > 0.0)
+            .map_or_else(
+                || Self::part_way(end, end, 0.0),
+                |(leg, &length)| Self::part_way(leg[0], leg[1], 1.0 + distance / length),
+            )
+    }
+
+    fn distance_to_leg(place: [f64; 2], start: [f64; 2], end: [f64; 2]) -> f64 {
+        let leg = [end[0] - start[0], end[1] - start[1]];
+        let offset = [place[0] - start[0], place[1] - start[1]];
+        let squared_length = leg[0] * leg[0] + leg[1] * leg[1];
+        let share = if squared_length == 0.0 {
+            0.0
+        } else {
+            ((offset[0] * leg[0] + offset[1] * leg[1]) / squared_length).clamp(0.0, 1.0)
+        };
+        (offset[0] - leg[0] * share).hypot(offset[1] - leg[1] * share)
+    }
+
+    fn part_way(from: Point, to: Point, share: f64) -> [f64; 2] {
+        [
+            f64::from(from.x) + f64::from(to.x - from.x) * share,
+            f64::from(from.y) + f64::from(to.y - from.y) * share,
+        ]
     }
 }

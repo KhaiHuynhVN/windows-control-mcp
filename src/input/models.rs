@@ -1,12 +1,13 @@
+use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE};
 
 use super::constants::{ALT_KEYS, CONTROL_KEYS, KEYS_THAT_SWITCH_WINDOWS_WITH_ALT, WINDOWS_KEYS};
-use crate::geometry::Point;
+use crate::geometry::{Point, Route};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -24,6 +25,55 @@ pub struct FinishedClick {
     pub point: Point,
     pub count: u32,
     pub finished_at: Instant,
+}
+
+pub trait Motion {
+    fn route(&self) -> &Route;
+    fn duration(&self) -> Duration;
+    fn distance_at(&self, elapsed: Duration) -> f64;
+    fn place_at(&self, elapsed: Duration) -> Point;
+}
+
+pub struct PushStyle {
+    pub length: [f64; 2],
+    pub seconds: [f64; 2],
+    pub stray_per_length: [f64; 2],
+    pub farthest_stray: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Stroke {
+    pub along: f64,
+    pub aside: f64,
+    pub starts_at: f64,
+    pub lasts: f64,
+}
+
+impl Stroke {
+    pub fn ends_at(&self) -> f64 {
+        self.starts_at + self.lasts
+    }
+
+    pub fn offset_at(&self, seconds: f64) -> [f64; 2] {
+        let progress = ((seconds - self.starts_at) / self.lasts).clamp(0.0, 1.0);
+        let done = progress.powi(3) * (10.0 + progress * (6.0 * progress - 15.0));
+        [self.along * done, self.aside * done]
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Shake {
+    pub weight: f64,
+    pub hertz: f64,
+    pub phase: f64,
+    pub direction: f64,
+}
+
+impl Shake {
+    pub fn swing_at(&self, seconds: f64) -> [f64; 2] {
+        let swing = self.weight * (TAU * self.hertz * seconds + self.phase).sin();
+        [swing * self.direction.cos(), swing * self.direction.sin()]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +127,7 @@ pub struct GuardState {
     pub has_taken_hands: AtomicBool,
     pub window_left_in_front: AtomicIsize,
     pub is_pointer_reserved: AtomicBool,
+    pub is_pointer_travelling: AtomicBool,
     pub is_agent_holding_button: AtomicBool,
     pub last_agent_input_ms: AtomicU64,
     pub last_agent_key_ms: AtomicU64,
@@ -104,6 +155,7 @@ impl GuardState {
             has_taken_hands: AtomicBool::new(false),
             window_left_in_front: AtomicIsize::new(0),
             is_pointer_reserved: AtomicBool::new(false),
+            is_pointer_travelling: AtomicBool::new(false),
             is_agent_holding_button: AtomicBool::new(false),
             last_agent_input_ms: AtomicU64::new(0),
             last_agent_key_ms: AtomicU64::new(0),

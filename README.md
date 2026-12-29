@@ -77,6 +77,8 @@ Runs a list of steps, stops at the first failure and returns a fresh image once 
 
 Steps stay in the window the agent looked at, opened or activated. If that window closes, the next step stops instead of landing in another app.
 
+Set `human_mouse` to `true` and the mouse moves beautifully as it travels.
+
 ```json
 {
   "steps": [

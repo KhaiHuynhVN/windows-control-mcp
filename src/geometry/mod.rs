@@ -1,3 +1,3 @@
 mod models;
 
-pub use models::{Area, Point};
+pub use models::{Area, Point, Route};

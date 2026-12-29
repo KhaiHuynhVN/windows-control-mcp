@@ -1,12 +1,16 @@
 mod block_switch;
+mod chance;
 mod constants;
+mod even_motion;
 mod hook_thread;
+mod human_motion;
 mod input_driver;
 mod input_turn;
 mod key_parser;
 mod models;
 mod pacer;
 mod shared_objects;
+mod stroke_planner;
 mod user_guard;
 
 pub use input_driver::InputDriver;

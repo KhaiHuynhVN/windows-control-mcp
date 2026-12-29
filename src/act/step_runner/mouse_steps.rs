@@ -8,23 +8,24 @@ use crate::act::models::{Step, Target};
 use crate::input::{InputDriver, KeyParser};
 
 impl StepRunner<'_> {
-    const DEFAULT_DRAG_MS: u64 = 300;
-
     pub(super) fn move_pointer(&mut self, step: &Step) -> Result<()> {
-        let duration = Duration::from_millis(step.ms.unwrap_or_default());
+        let duration = step.ms.map(Duration::from_millis);
         if let Some(motion) = step.by {
             let _reserved = self.desktop.input.approach(None, self.pacer)?;
             return self.desktop.input.nudge(motion, duration, self.pacer);
         }
         if let Some(corners) = &step.path {
             let path = self.points(corners)?;
-            let _reserved = self.desktop.input.approach(None, self.pacer)?;
+            let _reserved = self
+                .desktop
+                .input
+                .approach(path.first().copied(), self.pacer)?;
             return self.desktop.input.glide(&path, duration, self.pacer);
         }
-        let destination = self.reach(Self::required(step.at.as_ref(), "at")?)?;
-        let _reserved = self.desktop.input.approach(None, self.pacer)?;
-        let path = [InputDriver::cursor(), destination];
-        self.desktop.input.glide(&path, duration, self.pacer)
+        let destination = self.uncover(Self::required(step.at.as_ref(), "at")?)?.point;
+        self.desktop
+            .input
+            .travel_to(destination, duration, self.pacer)
     }
 
     pub(super) fn click(&mut self, step: &Step) -> Result<()> {
@@ -71,7 +72,7 @@ impl StepRunner<'_> {
         self.work_in_window_under_pointer();
         let (button, duration, pacer) = (
             step.button.unwrap_or_default(),
-            Duration::from_millis(step.ms.unwrap_or(Self::DEFAULT_DRAG_MS)),
+            step.ms.map(Duration::from_millis),
             self.pacer,
         );
         self.desktop

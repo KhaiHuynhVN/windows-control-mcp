@@ -28,7 +28,7 @@ use super::element_snapshot::ElementSnapshot;
 use super::helpers::{all_of, answer_within, most_prominent, snapshot_request};
 use super::models::{
     Effort, ElementInfo, ElementListing, ElementQuery, FoundElement, LabelFit, LabelMatch,
-    MainText, TextHolder, UiElement,
+    Landmark, MainText, TextHolder, UiElement,
 };
 use super::mta_shared::MtaShared;
 use super::tree_reader::TreeReader;
@@ -171,17 +171,23 @@ impl ElementReader {
     }
 
     pub fn is_shown_at(&self, element: &UiElement, point: Point) -> bool {
-        let Ok(hit) = (unsafe { self.automation.ElementFromPoint(point.into()) }) else {
-            return false;
-        };
-        let is_hit_part_of_element = self
-            .with_ancestors(&hit)
-            .take(Self::LAYERS_INSIDE_A_CONTROL)
-            .any(|layer| self.are_same(&layer, element) || Self::read_the_same(&layer, element));
-        is_hit_part_of_element
-            || self
-                .with_ancestors(element)
-                .any(|ancestor| self.are_same(&ancestor, &hit))
+        self.element_at(point).is_some_and(|hit| {
+            self.is_part_of(&hit, &Landmark::new(element.clone()))
+                || self
+                    .with_ancestors(element)
+                    .any(|ancestor| self.are_same(&ancestor, &hit))
+        })
+    }
+
+    pub fn landmark_at(&self, point: Point) -> Option<Landmark> {
+        self.element_at(point)
+            .map(Landmark::new)
+            .filter(|landmark| self.is_still_at(landmark, point))
+    }
+
+    pub fn is_still_at(&self, landmark: &Landmark, point: Point) -> bool {
+        self.element_at(point)
+            .is_some_and(|hit| self.is_part_of(&hit, landmark))
     }
 
     pub fn ignores_early_presses(element: &UiElement) -> bool {
@@ -402,20 +408,20 @@ impl ElementReader {
         .take(Self::LAYERS_AROUND_A_TOOLTIP)
     }
 
+    fn element_at(&self, point: Point) -> Option<UiElement> {
+        unsafe { self.automation.ElementFromPoint(point.into()) }
+            .ok()
+            .map(UiElement::new)
+    }
+
+    fn is_part_of(&self, element: &IUIAutomationElement, landmark: &Landmark) -> bool {
+        self.with_ancestors(element)
+            .take(Self::LAYERS_INSIDE_A_CONTROL)
+            .any(|layer| self.are_same(&layer, &landmark.element) || landmark.reads_like(&layer))
+    }
+
     fn are_same(&self, first: &IUIAutomationElement, second: &IUIAutomationElement) -> bool {
         unsafe { self.automation.CompareElements(first, second) }
             .is_ok_and(|are_same| are_same.as_bool())
-    }
-
-    fn read_the_same(first: &IUIAutomationElement, second: &IUIAutomationElement) -> bool {
-        let describe = |element: &IUIAutomationElement| unsafe {
-            Some((
-                element.CurrentName().ok()?,
-                element.CurrentControlType().ok()?,
-            ))
-        };
-        describe(first).is_some_and(|(name, role)| {
-            !name.is_empty() && describe(second).is_some_and(|other| other == (name, role))
-        })
     }
 }

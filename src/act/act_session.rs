@@ -32,6 +32,9 @@ impl ActSession {
         let pacer = Pacer::new(is_cancelled);
         pacer.checkpoint()?;
         desktop.restless_apps.forget_those_that_rested();
+        desktop
+            .input
+            .move_like_human(request.human_mouse.unwrap_or_default());
 
         let requested_view = request.view.as_deref();
         let starting_view = desktop.views.find(requested_view).cloned();

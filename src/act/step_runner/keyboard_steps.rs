@@ -11,7 +11,7 @@ use crate::window::WindowFinder;
 
 impl StepRunner<'_> {
     const PASTE_SETTLE: Duration = Duration::from_millis(300);
-    const PRESS_TO_KEYS: Duration = Duration::from_millis(150);
+    const BUTTONS_TO_KEYS: Duration = Duration::from_millis(110);
     const PATIENCE_FOR_TEXT_FIELD: Duration = Duration::from_secs(1);
     const FOCUS_INTERVAL: Duration = Duration::from_millis(30);
 
@@ -25,7 +25,7 @@ impl StepRunner<'_> {
                 .click(step.button.unwrap_or_default(), 1, self.pacer)?;
             drop(reserved);
         }
-        self.let_last_press_take_effect()?;
+        self.let_last_click_take_effect()?;
         self.pacer.give_way_before_keys()?;
         self.ensure_expected_window_is_in_front()?;
         Self::ensure_typing_reaches_window()?;
@@ -45,7 +45,7 @@ impl StepRunner<'_> {
 
     pub(super) fn press_keys(&mut self, step: &Step) -> Result<()> {
         let chords = KeyParser::chords(Self::required(step.keys.as_deref(), "keys")?)?;
-        self.let_last_press_take_effect()?;
+        self.let_last_click_take_effect()?;
         if !chords[0].leaves_current_window() {
             self.ensure_expected_window_is_in_front()?;
         }
@@ -61,7 +61,7 @@ impl StepRunner<'_> {
     }
 
     pub(super) fn hold_keys(&mut self, step: &Step) -> Result<()> {
-        self.let_last_press_take_effect()?;
+        self.let_last_click_take_effect()?;
         self.pacer.give_way_before_keys()?;
         self.ensure_expected_window_is_in_front()?;
         Self::ensure_typing_reaches_window()?;
@@ -144,11 +144,10 @@ impl StepRunner<'_> {
         Ok(UserGuard::take_held_back_agent_keys())
     }
 
-    fn let_last_press_take_effect(&self) -> Result<()> {
-        self.last_press_at.map_or(Ok(()), |pressed_at| {
-            self.pacer
-                .pause(Self::PRESS_TO_KEYS.saturating_sub(pressed_at.elapsed()))
-        })
+    fn let_last_click_take_effect(&self) -> Result<()> {
+        let since_click = self.desktop.input.time_since_buttons_were_used();
+        self.pacer
+            .pause(Self::BUTTONS_TO_KEYS.saturating_sub(since_click))
     }
 
     fn wait_for_text_field(&mut self) -> Result<()> {

@@ -3,7 +3,7 @@ mod keyboard_steps;
 mod mouse_steps;
 mod window_steps;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -25,7 +25,6 @@ pub struct StepRunner<'session> {
     desktop: &'session mut Desktop,
     pacer: &'session Pacer,
     focus: Focus<'session>,
-    last_press_at: Option<Instant>,
     step_number: usize,
     report: Report,
 }
@@ -52,7 +51,6 @@ impl<'session> StepRunner<'session> {
             desktop,
             pacer,
             focus,
-            last_press_at: None,
             step_number: 0,
             report: Report::default(),
         }

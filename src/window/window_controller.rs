@@ -45,6 +45,10 @@ impl WindowController {
             if Self::wait_until(|| Self::is_in_front(id)) || does_app_keep_own_dialog_in_front() {
                 return Ok(());
             }
+            if WindowFinder::is_part_of_shell(Self::front()) {
+                InputDriver::switch_to_next_window();
+                Self::wait_until(|| !WindowFinder::is_part_of_shell(Self::front()));
+            }
         }
         let blocker = WindowFinder::active()
             .map_or_else(|| "nothing".to_owned(), |blocker| blocker.to_string());

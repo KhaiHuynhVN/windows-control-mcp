@@ -6,9 +6,9 @@ use super::StepRunner;
 use crate::act::models::{Step, Target};
 use crate::act::spot_checker::SpotChecker;
 use crate::act::target_resolver::TargetResolver;
-use crate::element::{Effort, ElementReader, FoundElement, UiElement};
+use crate::element::{Effort, ElementReader, FoundElement, Landmark, UiElement};
 use crate::geometry::Point;
-use crate::input::{Hand, InputDriver, PointerReservation};
+use crate::input::{Hand, InputDriver, PointerReservation, UserGuard};
 use crate::view::Spot;
 use crate::window::{WindowController, WindowFinder};
 
@@ -19,6 +19,7 @@ impl StepRunner<'_> {
     const CONTROL_INTERVAL: Duration = Duration::from_millis(100);
     const PATIENCE_FOR_POPUP: Duration = Duration::from_millis(800);
     const POPUP_INTERVAL: Duration = Duration::from_millis(30);
+    const OUTDATED_ANSWERS_LAST: Duration = Duration::from_millis(80);
 
     pub(super) fn go_to(&mut self, target: Option<&Target>) -> Result<PointerReservation> {
         let destination = target.map(|target| self.reach(target)).transpose()?;
@@ -28,28 +29,28 @@ impl StepRunner<'_> {
     }
 
     pub(super) fn reach(&mut self, target: &Target) -> Result<Point> {
+        let spot = self.uncover(target)?;
+        if !self.desktop.input.moves_like_human() || InputDriver::cursor() == spot.point {
+            return Ok(spot.point);
+        }
+        let landmark = self.landmark_at(spot.point)?;
+        self.desktop.input.travel_to(spot.point, None, self.pacer)?;
+        let spot = self.where_it_is_now(spot, target)?;
+        let point = self.bring_to_top(spot, target)?.point;
+        if let Some(landmark) = landmark {
+            self.ensure_still_there(&landmark, point, target)?;
+        }
+        Ok(point)
+    }
+
+    pub(super) fn uncover(&mut self, target: &Target) -> Result<Spot> {
         let mut spot = self.spot(target)?;
         if let Some(element) = &spot.element
             && self.wait_if_early_presses_are_ignored(element)?
         {
             spot = self.spot(target)?;
         }
-        self.pacer.give_way(Hand::Mouse)?;
-        self.let_popup_pass(&spot)?;
-        let reader = &self.desktop.element_reader;
-        let Some(window) = SpotChecker::window_no_longer_on_top(reader, &spot) else {
-            Self::ensure_pointer_reaches_window(spot.point)?;
-            return Ok(spot.point);
-        };
-        ensure!(
-            WindowFinder::is_on_screen(window) && !WindowFinder::is_popup(window),
-            "what was at {target} has closed or is behind another window now; look again"
-        );
-        WindowController::activate(window)?;
-        self.pacer.pause(Self::UNCOVER_SETTLE)?;
-        let point = self.uncovered_spot(target)?.point;
-        Self::ensure_pointer_reaches_window(point)?;
-        Ok(point)
+        self.bring_to_top(spot, target)
     }
 
     pub(super) fn uncovered_spot(&mut self, target: &Target) -> Result<Spot> {
@@ -68,7 +69,6 @@ impl StepRunner<'_> {
         if let Some(window) = WindowFinder::id_at(InputDriver::cursor()) {
             self.focus.front.press_in(window);
         }
-        self.last_press_at = Some(Instant::now());
         self.pacer.forget_touch_in_same_app();
     }
 
@@ -104,6 +104,58 @@ impl StepRunner<'_> {
             self.pacer.pause(InputDriver::double_click_time())?;
         }
         Ok(must_wait)
+    }
+
+    fn bring_to_top(&mut self, spot: Spot, target: &Target) -> Result<Spot> {
+        self.pacer.give_way(Hand::Mouse)?;
+        self.let_popup_pass(&spot)?;
+        let reader = &self.desktop.element_reader;
+        let Some(window) = SpotChecker::window_no_longer_on_top(reader, &spot) else {
+            Self::ensure_pointer_reaches_window(spot.point)?;
+            return Ok(spot);
+        };
+        ensure!(
+            WindowFinder::is_on_screen(window) && !WindowFinder::is_popup(window),
+            "what was at {target} has closed or is behind another window now; look again"
+        );
+        WindowController::activate(window)?;
+        self.pacer.pause(Self::UNCOVER_SETTLE)?;
+        let spot = self.uncovered_spot(target)?;
+        Self::ensure_pointer_reaches_window(spot.point)?;
+        Ok(spot)
+    }
+
+    fn where_it_is_now(&mut self, spot: Spot, target: &Target) -> Result<Spot> {
+        let Some(element) = &spot.element else {
+            return Ok(spot);
+        };
+        TargetResolver::spot_of_element(self.desktop, element).or_else(|_| self.spot(target))
+    }
+
+    fn landmark_at(&self, point: Point) -> Result<Option<Landmark>> {
+        if UserGuard::is_agent_holding_button() {
+            return Ok(None);
+        }
+        let reader = &self.desktop.element_reader;
+        let _outdated_answer = reader.landmark_at(point);
+        self.pacer.pause(Self::OUTDATED_ANSWERS_LAST)?;
+        Ok(reader.landmark_at(point))
+    }
+
+    fn ensure_still_there(&self, landmark: &Landmark, point: Point, target: &Target) -> Result<()> {
+        let reader = &self.desktop.element_reader;
+        let arrived_at = Instant::now();
+        let is_still_there =
+            self.pacer
+                .wait_until(Self::PATIENCE_FOR_POPUP, Self::POPUP_INTERVAL, || {
+                    reader.is_still_at(landmark, point)
+                        && arrived_at.elapsed() >= Self::OUTDATED_ANSWERS_LAST
+                })?;
+        ensure!(
+            is_still_there,
+            "what is at {target} changed while the mouse was on its way there; look again"
+        );
+        Ok(())
     }
 
     fn let_popup_pass(&mut self, spot: &Spot) -> Result<()> {

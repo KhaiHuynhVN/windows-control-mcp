@@ -1,6 +1,7 @@
 use std::fmt;
 
-use windows::Win32::UI::Accessibility::IUIAutomationElement;
+use windows::Win32::UI::Accessibility::{IUIAutomationElement, UIA_CONTROLTYPE_ID};
+use windows::core::BSTR;
 
 use super::mta_shared::MtaShared;
 use crate::geometry::Area;
@@ -64,6 +65,36 @@ impl fmt::Display for ElementInfo {
         }
         let name_in_one_line = self.name.replace(['\r', '\n'], " ");
         write!(formatter, "{} \"{name_in_one_line}\"", self.role)
+    }
+}
+
+pub struct Landmark {
+    pub element: UiElement,
+    name_and_role: Option<(BSTR, UIA_CONTROLTYPE_ID)>,
+}
+
+impl Landmark {
+    pub fn new(element: UiElement) -> Self {
+        Self {
+            name_and_role: Self::name_and_role_of(&element),
+            element,
+        }
+    }
+
+    pub fn reads_like(&self, other: &IUIAutomationElement) -> bool {
+        self.name_and_role
+            .as_ref()
+            .is_some_and(|(name, _)| !name.is_empty())
+            && self.name_and_role == Self::name_and_role_of(other)
+    }
+
+    fn name_and_role_of(element: &IUIAutomationElement) -> Option<(BSTR, UIA_CONTROLTYPE_ID)> {
+        unsafe {
+            Some((
+                element.CurrentName().ok()?,
+                element.CurrentControlType().ok()?,
+            ))
+        }
     }
 }
 
