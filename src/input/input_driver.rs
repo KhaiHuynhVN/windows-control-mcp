@@ -598,7 +598,7 @@ impl InputDriver {
         UserGuard::note_agent_input();
         ensure!(
             accepted as usize == events.len(),
-            "Windows blocked the input; the lock screen or a UAC prompt may be showing"
+            "Windows blocked the input; the lock screen or a UAC prompt may be showing, which only the user can deal with"
         );
         Ok(())
     }

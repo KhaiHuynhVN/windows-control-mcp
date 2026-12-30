@@ -42,6 +42,20 @@ impl ImageEncoder {
         Ok(target.into_vec())
     }
 
+    pub fn png_of(picture: &Frame) -> Result<Vec<u8>> {
+        let (width, height) = (picture.area.width as u32, picture.area.height as u32);
+        if !picture.has_transparency() {
+            let pixels = Self::without_transparency(&picture.pixels);
+            return Self::png(&pixels, png::ColorType::Rgb, width, height);
+        }
+        let pixels: Vec<u8> = picture
+            .pixels
+            .chunks_exact(Frame::BYTES_PER_PIXEL)
+            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
+            .collect();
+        Self::png(&pixels, png::ColorType::Rgba, width, height)
+    }
+
     fn fitted_size(area: Area, detail: Detail, zoom: Zoom) -> (u32, u32) {
         let (width, height) = (f64::from(area.width), f64::from(area.height));
         let scale = (detail.longest_edge() / width.max(height))
@@ -69,25 +83,38 @@ impl ImageEncoder {
     }
 
     fn encode_png(pixels: &[u8], width: u32, height: u32) -> Result<EncodedImage> {
-        let opaque_pixels: Vec<u8> = pixels
-            .chunks_exact(Frame::BYTES_PER_PIXEL)
-            .flat_map(|pixel| -> [u8; Self::OPAQUE_BYTES_PER_PIXEL] {
-                [pixel[2], pixel[1], pixel[0]]
-            })
-            .collect();
-        let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder
-            .write_header()
-            .and_then(|mut writer| writer.write_image_data(&opaque_pixels))
-            .context("the capture could not be encoded as PNG")?;
+        let bytes = Self::png(
+            &Self::without_transparency(pixels),
+            png::ColorType::Rgb,
+            width,
+            height,
+        )?;
         Ok(EncodedImage {
             base64: BASE64_STANDARD.encode(bytes),
             format: ImageFormat::Png,
             width,
             height,
         })
+    }
+
+    fn without_transparency(pixels: &[u8]) -> Vec<u8> {
+        pixels
+            .chunks_exact(Frame::BYTES_PER_PIXEL)
+            .flat_map(|pixel| -> [u8; Self::OPAQUE_BYTES_PER_PIXEL] {
+                [pixel[2], pixel[1], pixel[0]]
+            })
+            .collect()
+    }
+
+    fn png(pixels: &[u8], color: png::ColorType, width: u32, height: u32) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .and_then(|mut writer| writer.write_image_data(pixels))
+            .context("the picture could not be encoded as PNG")?;
+        Ok(bytes)
     }
 }

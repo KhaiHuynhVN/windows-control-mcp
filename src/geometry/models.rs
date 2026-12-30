@@ -93,6 +93,16 @@ impl Area {
             && point.y < self.bottom()
     }
 
+    pub fn evenly_spread_points(self, per_side: i32) -> impl Iterator<Item = Point> {
+        let part_of = move |length: i32, index: i32| length * (2 * index + 1) / (2 * per_side);
+        (0..per_side * per_side).map(move |index| {
+            Point::new(
+                self.left + part_of(self.width, index % per_side),
+                self.top + part_of(self.height, index / per_side),
+            )
+        })
+    }
+
     pub fn nearest_point_to(self, point: Point) -> Point {
         Point::new(
             point.x.min(self.right() - 1).max(self.left),

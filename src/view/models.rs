@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::element::UiElement;
 use crate::geometry::{Area, Point};
 use crate::screen::{Detail, Zoom};
-use crate::window::{WindowId, WindowInfo, WindowPlace};
+use crate::window::{WindowFinder, WindowId, WindowInfo, WindowPlace};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Scene {
@@ -32,6 +32,16 @@ pub struct Spot {
     pub point: Point,
     pub windows_front_to_back: Vec<WindowId>,
     pub element: Option<UiElement>,
+}
+
+impl Scene {
+    pub fn is_seen_on_screen(&self) -> bool {
+        self.window.as_ref().is_none_or(|window| {
+            let has_open_popup = self.is_whole_window && self.area != window.area;
+            !WindowFinder::is_on_another_desktop(window.id.handle())
+                && (has_open_popup || !WindowFinder::is_covered(window))
+        })
+    }
 }
 
 impl View {

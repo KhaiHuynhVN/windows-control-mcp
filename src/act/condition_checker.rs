@@ -59,6 +59,7 @@ impl ConditionChecker {
     }
 
     fn shows_text(desktop: &Desktop, focus: Focus, text: &str) -> bool {
-        TargetResolver::spot_of_written_text(desktop, focus, text).is_ok_and(|spot| spot.is_some())
+        TargetResolver::spots_of_written_text(desktop, focus, text)
+            .is_ok_and(|spots| !spots.is_empty())
     }
 }

@@ -5,11 +5,23 @@ use std::time::Duration;
 use anyhow::Result;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition, TreeScope, UIA_PROPERTY_ID,
+    IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition, TreeScope,
+    UIA_CONTROLTYPE_ID, UIA_PROPERTY_ID,
 };
 
-use super::constants::{CACHED_PROPERTIES, MOST_TIMES_SMALLER_THAN_LARGEST_TEXT};
+use super::constants::{
+    CACHED_PROPERTIES, FIRST_CONTROL_TYPE_ID, MOST_TIMES_SMALLER_THAN_LARGEST_TEXT, ROLE_NAMES,
+    UNKNOWN_ROLE,
+};
 use super::models::{FoundElement, UiElement};
+
+pub fn role_name(control_type: UIA_CONTROLTYPE_ID) -> &'static str {
+    usize::try_from(control_type.0 - FIRST_CONTROL_TYPE_ID)
+        .ok()
+        .and_then(|index| ROLE_NAMES.get(index))
+        .copied()
+        .unwrap_or(UNKNOWN_ROLE)
+}
 
 pub fn all_of(
     automation: &IUIAutomation,

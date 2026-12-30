@@ -51,7 +51,7 @@ impl Pipe {
         };
         if handle.is_invalid() {
             return Err(Error::from_thread())
-                .context("Windows could not create the link to the administrator helper");
+                .context("Windows could not create the link to the helper");
         }
         Ok(Self {
             handle: unsafe { OwnedHandle::from_raw_handle(handle.0) },
@@ -69,7 +69,7 @@ impl Pipe {
             }
             ensure!(
                 Instant::now() < deadline,
-                "the administrator helper did not start in time"
+                "the helper did not start in time"
             );
             thread::sleep(Self::CONNECTION_CHECK_INTERVAL);
         }
@@ -78,12 +78,12 @@ impl Pipe {
             .context("the program at the other end is unknown")?;
         ensure!(
             ProcessInspector::runs_same_program_as_this(visitor),
-            "another program answered instead of the administrator helper"
+            "another program answered instead of the helper"
         );
         unsafe {
             SetNamedPipeHandleState(handle, Some(&(PIPE_READMODE_BYTE | PIPE_WAIT)), None, None)
         }
-        .context("the link to the administrator helper failed")?;
+        .context("the link to the helper failed")?;
         Ok(File::from(self.handle))
     }
 

@@ -1,4 +1,5 @@
 mod act_session;
+mod app_at_work;
 mod condition_checker;
 mod front_window;
 mod models;

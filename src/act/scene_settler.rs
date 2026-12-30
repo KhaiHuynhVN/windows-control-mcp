@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
+use super::app_at_work::AppAtWork;
 use crate::desktop::Desktop;
 use crate::input::Pacer;
 use crate::look::SceneCapturer;
@@ -14,6 +15,7 @@ pub struct SceneSettler;
 impl SceneSettler {
     const APP_IS_STILL_BUSY: &str =
         "the app is still busy, so this image may show an earlier state; look again before acting";
+    const APP_IS_STILL_LOADING: &str = "something small keeps turning in this picture, so the app may still be loading; wait_stable waits until it stops";
     const PICTURE_STILL_MOVES: &str =
         "something in this picture was still moving when it was taken";
     const QUIET: Duration = Duration::from_millis(150);
@@ -25,23 +27,40 @@ impl SceneSettler {
         scene: &Scene,
         working_window: Option<WindowId>,
         pacer: &Pacer,
-    ) -> Option<&'static str> {
+    ) -> Option<String> {
         let patience = Patience {
             quiet: Self::QUIET,
             with_changes: Self::LONGEST_CHANGE,
             with_work: Self::LONGEST_WORK,
             in_total: Self::LONGEST_CHANGE + Self::LONGEST_WORK,
         };
-        let mut meter = Self::meter_for(desktop, Some(scene), working_window);
-        let stability = Self::watch(|| Ok(scene.clone()), &mut meter, patience, pacer);
+        let window = Self::window_at_work(Some(scene), working_window);
+        let mut app = AppAtWork {
+            find_scene: || Ok(scene.clone()),
+            window,
+            meter: window.map(|window| desktop.restless_apps.meter_for(window)),
+            commands: &mut desktop.commands,
+            waits_for_every_command: false,
+            place_that_never_rests: window
+                .and_then(|window| desktop.restless_places.place_in(window)),
+        };
+        let stability = StabilityWatcher::wait(&mut app, patience, pacer);
+        let meter = app.meter;
         if SceneCapturer::is_app_frozen(scene) {
-            return Some(Self::APP_IS_STILL_BUSY);
+            return Some(Self::APP_IS_STILL_BUSY.to_owned());
         }
-        Self::remember_if_restless(desktop, meter.as_ref(), &stability);
+        let stability = stability.ok()?;
+        Self::remember_if_restless(desktop, meter.as_ref(), stability);
+        if let Some(names) = Self::commands_still_running(desktop, window, stability) {
+            return Some(format!(
+                "{names} is still running, so this image may not show its result yet; wait_stable waits until it ends"
+            ));
+        }
         match stability {
-            Ok(Stability::StillWorking) => Some(Self::APP_IS_STILL_BUSY),
-            Ok(Stability::StillChanging) => Some(Self::PICTURE_STILL_MOVES),
-            Ok(Stability::Stable) | Err(_) => None,
+            Stability::Stable => None,
+            Stability::StillWorking => Some(Self::APP_IS_STILL_BUSY.to_owned()),
+            Stability::StillLoading { .. } => Some(Self::APP_IS_STILL_LOADING.to_owned()),
+            Stability::StillChanging => Some(Self::PICTURE_STILL_MOVES.to_owned()),
         }
     }
 
@@ -52,56 +71,76 @@ impl SceneSettler {
         quiet: Duration,
         timeout: Duration,
         pacer: &Pacer,
-    ) -> Result<Stability> {
+    ) -> Result<Option<String>> {
         let patience = Patience {
             quiet,
             with_changes: timeout,
             with_work: Self::LONGEST_WORK,
             in_total: timeout,
         };
-        let mut meter = Self::meter_for(desktop, find_scene(desktop).ok().as_ref(), working_window);
-        let stability = Self::watch(|| find_scene(desktop), &mut meter, patience, pacer);
-        Self::remember_if_restless(desktop, meter.as_ref(), &stability);
-        stability
+        let window = Self::window_at_work(find_scene(desktop).ok().as_ref(), working_window);
+        let mut commands = std::mem::take(&mut desktop.commands);
+        let mut app = AppAtWork {
+            find_scene: || find_scene(desktop),
+            window,
+            meter: window.map(|window| desktop.restless_apps.meter_for(window)),
+            commands: &mut commands,
+            waits_for_every_command: true,
+            place_that_never_rests: None,
+        };
+        let stability = StabilityWatcher::wait(&mut app, patience, pacer);
+        let meter = app.meter;
+        desktop.commands = commands;
+        let stability = stability?;
+        Self::remember_if_restless(desktop, meter.as_ref(), stability);
+        let limit = timeout.as_millis();
+        if let Some(names) = Self::commands_still_running(desktop, window, stability) {
+            return Ok(Some(format!("{names} is still running after {limit} ms")));
+        }
+        Ok(match stability {
+            Stability::Stable => None,
+            Stability::StillWorking => {
+                Some("nothing moves any more, but the app is still busy".to_owned())
+            }
+            Stability::StillLoading { .. } => Some(format!(
+                "something small still keeps turning after {limit} ms, like a loading sign"
+            )),
+            Stability::StillChanging => Some(format!("still changing after {limit} ms")),
+        })
     }
 
-    fn meter_for(
-        desktop: &Desktop,
-        scene: Option<&Scene>,
-        working_window: Option<WindowId>,
-    ) -> Option<WorkMeter> {
+    fn window_at_work(scene: Option<&Scene>, working_window: Option<WindowId>) -> Option<WindowId> {
         scene
             .and_then(|scene| Some(scene.window.as_ref()?.id))
             .or(working_window)
-            .map(|window| desktop.restless_apps.meter_for(window))
     }
 
-    fn watch(
-        find_scene: impl Fn() -> Result<Scene>,
-        meter: &mut Option<WorkMeter>,
-        patience: Patience,
-        pacer: &Pacer,
-    ) -> Result<Stability> {
-        StabilityWatcher::wait(
-            || SceneCapturer::capture(&find_scene()?),
-            || find_scene().is_ok_and(|scene| SceneCapturer::is_app_frozen(&scene)),
-            || meter.as_mut().is_some_and(WorkMeter::is_app_working),
-            patience,
-            pacer,
-        )
+    fn commands_still_running(
+        desktop: &mut Desktop,
+        window: Option<WindowId>,
+        stability: Stability,
+    ) -> Option<String> {
+        window
+            .filter(|_| stability != Stability::Stable)
+            .and_then(|window| desktop.commands.stop_waiting_for_those_in(window))
     }
 
     fn remember_if_restless(
         desktop: &mut Desktop,
         meter: Option<&WorkMeter>,
-        stability: &Result<Stability>,
+        stability: Stability,
     ) {
-        if let (Some(meter), Ok(Stability::StillWorking)) = (meter, stability)
-            && meter.time_watched() >= Self::LONGEST_WORK
-        {
-            desktop
+        let Some(meter) = meter else {
+            return;
+        };
+        match stability {
+            Stability::StillWorking if meter.time_watched() >= Self::LONGEST_WORK => desktop
                 .restless_apps
-                .remember(meter.window(), meter.average_cores());
+                .remember(meter.window(), meter.average_cores()),
+            Stability::StillLoading { sign } => {
+                desktop.restless_places.remember(meter.window(), sign);
+            }
+            _ => {}
         }
     }
 }

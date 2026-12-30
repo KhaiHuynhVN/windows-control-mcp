@@ -24,8 +24,7 @@ impl SceneCapturer {
             "window {} is minimized; use act with do=activate first",
             window.id
         );
-        let has_open_popup = scene.is_whole_window && scene.area != window.area;
-        if has_open_popup || !WindowFinder::is_covered_by_another_app(window) {
+        if scene.is_seen_on_screen() {
             return ScreenCapturer::capture(scene.area);
         }
         WindowCapturer::capture_behind_others(window.id.handle(), window.area)?

@@ -28,6 +28,13 @@ pub fn with_tidy_lines(text: &str) -> String {
         .join("\n")
 }
 
+pub fn with_windows_line_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .split(['\n', '\r'])
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
 pub fn position_after_same_letters(text: &str, beginning: &str) -> usize {
     let is_letter = |character: &char| !character.is_whitespace();
     let letter_count = with_tidy_lines(beginning).chars().filter(is_letter).count();
@@ -39,15 +46,17 @@ pub fn position_after_same_letters(text: &str, beginning: &str) -> usize {
 }
 
 pub fn comparable(text: &str) -> String {
-    let visible: String = text
-        .chars()
+    normalize(&only_visible(text), NormalizationKC).to_lowercase()
+}
+
+pub fn only_visible(text: &str) -> String {
+    text.chars()
         .filter(|character| {
             !INVISIBLE_CHARACTERS
                 .iter()
                 .any(|range| range.contains(character))
         })
-        .collect();
-    normalize(&visible, NormalizationKC).to_lowercase()
+        .collect()
 }
 
 pub fn without_marks(text: &str) -> String {

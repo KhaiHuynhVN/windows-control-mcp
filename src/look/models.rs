@@ -44,7 +44,7 @@ pub struct LookRequest {
     pub include: Option<Vec<Include>>,
 
     #[schemars(
-        description = "Keep only the elements, ocr lines or content lines that contain this text."
+        description = "Keep only the elements, ocr lines or content lines that contain this text. For a whole window it also lists elements that are scrolled out of sight."
     )]
     pub find: Option<String>,
 

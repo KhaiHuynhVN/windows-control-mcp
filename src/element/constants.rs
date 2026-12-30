@@ -101,9 +101,24 @@ pub const ADDRESS_OF_PDF_VIEWER: &str = "chrome-extension://mhjfbmdgcfjbbpaeojof
 
 pub const BROWSER_DIALOG_BUTTON_CLASS: &str = "MdTextButton";
 
+pub const BROWSER_ADDRESS_BAR_CLASS: &str = "OmniboxViewViews";
+
 pub const MOST_TIMES_SMALLER_THAN_LARGEST_TEXT: u64 = 3;
 
 pub const ITEM_ROLES: [&str; 4] = ["DataItem", "ListItem", "TabItem", "TreeItem"];
+
+pub const ROLES_THAT_HOLD_OTHER_CONTROLS: [&str; 5] =
+    ["DataItem", "Document", "HeaderItem", "ListItem", "TreeItem"];
+
+pub const VAGUE_ROLES: [&str; 2] = ["Pane", "Window"];
+
+pub const DOCUMENT_ROLE: &str = "Document";
+
+pub const LIST_ITEM_ROLE: &str = "ListItem";
+
+pub const LINK_ROLE: &str = "Link";
+
+pub const SPLIT_BUTTON_ROLE: &str = "SplitButton";
 
 pub const ROLES_WITHOUT_OWN_CONTENT: [&str; 7] = [
     "Button",

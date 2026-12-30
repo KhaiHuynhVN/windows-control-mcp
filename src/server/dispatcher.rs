@@ -1,11 +1,10 @@
 use anyhow::{Context, Result, anyhow};
 
 use crate::act::{ActOutcome, BlockedStep};
-use crate::assistant::{AdministratorAssistant, Hiring, StartingState};
+use crate::assistant::{AdministratorAssistant, Hiring, OpeningHelper, StartingState};
 use crate::call::{Call, Performer};
 use crate::desktop::Desktop;
 use crate::report::Report;
-use crate::window::AppLauncher;
 
 pub struct Dispatcher {
     desktop: Desktop,
@@ -16,7 +15,7 @@ pub struct Dispatcher {
 impl Dispatcher {
     pub fn new() -> Result<Self> {
         Ok(Self {
-            desktop: Desktop::new(Box::new(AppLauncher::open))?,
+            desktop: Desktop::new(Box::new(OpeningHelper::open))?,
             assistant: None,
             has_user_declined: false,
         })

@@ -13,6 +13,9 @@ impl SpotChecker {
 
     pub fn window_no_longer_on_top(reader: &ElementReader, spot: &Spot) -> Option<WindowId> {
         let on_top = WindowFinder::id_at(spot.point);
+        if on_top.is_some_and(WindowFinder::is_layer_that_closes_panels) {
+            return None;
+        }
         let layout = WindowFinder::layout();
         let depth_of = |id: WindowId| layout.iter().position(|place| place.id == id);
         let depth_on_top = on_top.and_then(depth_of);
@@ -33,7 +36,7 @@ impl SpotChecker {
                 let is_element_shown = spot
                     .element
                     .as_ref()
-                    .is_some_and(|element| reader.is_shown_at(element, spot.point));
+                    .is_some_and(|element| reader.spots().is_shown_at(element, spot.point));
                 !(is_drawn_by_same_app && is_element_shown)
             })
     }

@@ -27,7 +27,7 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 
-use crate::assistant::{AdministratorAssistant, AssistantHost};
+use crate::assistant::{AdministratorAssistant, AssistantHost, OpeningHelper};
 use crate::input::UserGuard;
 use crate::server::DesktopServer;
 
@@ -37,17 +37,26 @@ fn main() -> Result<()> {
             .context("the process could not opt into real screen pixels")?;
         CoIncrementMTAUsage().context("COM is not available")?;
     }
-    let _hotkey = UserGuard::listen_for_hotkey()?;
     let arguments: Vec<String> = env::args().skip(1).collect();
     match arguments.as_slice() {
-        [flag, name, employer] if flag == AdministratorAssistant::LAUNCH_FLAG => {
-            let employer = employer
-                .parse()
-                .context("the process id of the server is not a number")?;
-            AssistantHost::run(name, employer)
+        [flag, name, employer] if flag == OpeningHelper::LAUNCH_FLAG => {
+            OpeningHelper::run(name, process_id_in(employer)?)
         }
-        _ => serve_over_stdio(),
+        [flag, name, employer] if flag == AdministratorAssistant::LAUNCH_FLAG => {
+            let _hotkey = UserGuard::listen_for_hotkey()?;
+            AssistantHost::run(name, process_id_in(employer)?)
+        }
+        _ => {
+            let _hotkey = UserGuard::listen_for_hotkey()?;
+            serve_over_stdio()
+        }
     }
+}
+
+fn process_id_in(argument: &str) -> Result<u32> {
+    argument
+        .parse()
+        .context("the process id of the server is not a number")
 }
 
 #[tokio::main]

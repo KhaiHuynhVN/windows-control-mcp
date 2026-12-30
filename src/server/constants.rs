@@ -1,10 +1,13 @@
 pub const INSTRUCTIONS: &str = "\
 Full control of this Windows PC, for any app. Work in a loop: look, act with several steps at once, \
 then read the image that act returns.
-- Point at what you see: [x, y] in the image, or the text on it like \"Save\".
+- Point at what you see: [x, y] in the image, or the text on it like \"Save\". If several controls fit a \
+text, nothing is pressed and you get their ids.
 - Before clicking something small, zoom in with region and click in the enlarged image.
-- Ask for include=[\"elements\"] only when the image is not enough: icons without text, states, long \
-lists. It is slow in some large apps, and canvases, games and remote desktops have none.
+- Read documents and tables with include=[\"content\"] instead of from images.
+- Ask for include=[\"elements\"] only when the image is not enough: icons without text, states, or with \
+find for something that is scrolled out of sight. It is slow in some large apps, and canvases, games and \
+remote desktops have none.
 - Do not sleep blindly: act returns its image once the app has stopped working on your last step. If it \
 says that almost nothing changed since that step, the app may be waiting for something, or the step \
 missed: use wait_for, or look again.
@@ -29,11 +32,13 @@ Mouse: move(at or by, ms), click(at, button, count, mods), mouse_down / mouse_up
 drag(at, to or path, button, mods, ms), scroll(at, dy, dx, mods).
 Keyboard: type(text, at, replace, method), key(keys, ms), key_down / key_up(keys).
 Controls, without moving the mouse, at = element id or label: invoke, set_value(value), toggle, \
-expand, collapse, select, reveal, focus.
-Waiting: wait(ms), wait_stable(quiet_ms, region), wait_for(until).
+expand, collapse, select, reveal, focus. set_value also chooses an item of a drop-down list by its name.
+A label also finds a control, file or list item that is scrolled out of sight, and act scrolls to it.
+Waiting: wait(ms), wait_stable(quiet_ms, region) until nothing changes, no loading sign turns and the \
+commands started in a terminal have ended, wait_for(until).
 Windows: open(app, args, folder, admin), activate, close, minimize, maximize, restore, place(rect).
-Other: copy(text) fills the clipboard, look(region or window) adds an image in the middle, elevate \
-asks the user for administrator rights.
+Other: copy(text, files, picture or region) fills the clipboard, look(region or window, save_as) adds an \
+image in the middle, elevate asks the user for administrator rights.
 Every step also accepts when, until, times and optional.
 Example: {\"steps\":[{\"do\":\"open\",\"app\":\"notepad\"},{\"do\":\"type\",\"text\":\"Hello\"},\
 {\"do\":\"key\",\"keys\":\"ctrl+s\"},{\"do\":\"wait_for\",\"until\":{\"active\":\"Save As\"}}],\

@@ -1,10 +1,12 @@
 use std::fmt;
 
-use windows::Win32::UI::Accessibility::{IUIAutomationElement, UIA_CONTROLTYPE_ID};
-use windows::core::BSTR;
+use windows::Win32::UI::Accessibility::IUIAutomationElement;
 
+use super::constants::{LINK_ROLE, SPLIT_BUTTON_ROLE, UNKNOWN_ROLE};
+use super::helpers::role_name;
 use super::mta_shared::MtaShared;
 use crate::geometry::Area;
+use crate::text::with_joined_marks;
 
 pub type UiElement = MtaShared<IUIAutomationElement>;
 
@@ -58,6 +60,20 @@ pub struct ElementInfo {
     pub is_selected: Option<bool>,
 }
 
+impl ElementInfo {
+    pub const fn is_in_sight(&self) -> bool {
+        !self.is_offscreen && !self.area.is_empty()
+    }
+
+    pub fn showing_only(self, shown_part: Option<Area>) -> Self {
+        Self {
+            is_offscreen: self.is_offscreen || (!self.area.is_empty() && shown_part.is_none()),
+            area: shown_part.unwrap_or(self.area),
+            ..self
+        }
+    }
+}
+
 impl fmt::Display for ElementInfo {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.name.is_empty() && !self.automation_id.is_empty() {
@@ -68,33 +84,43 @@ impl fmt::Display for ElementInfo {
     }
 }
 
-pub struct Landmark {
+pub struct KnownElement {
     pub element: UiElement,
-    name_and_role: Option<(BSTR, UIA_CONTROLTYPE_ID)>,
+    role: &'static str,
+    name: String,
 }
 
-impl Landmark {
+impl KnownElement {
+    const LONGEST_SHOWN_NAME: usize = 60;
+
     pub fn new(element: UiElement) -> Self {
         Self {
-            name_and_role: Self::name_and_role_of(&element),
+            role: unsafe { element.CurrentControlType() }.map_or(UNKNOWN_ROLE, role_name),
+            name: unsafe { element.CurrentName() }
+                .map(|name| with_joined_marks(name.display().to_string()))
+                .unwrap_or_default(),
             element,
         }
     }
 
-    pub fn reads_like(&self, other: &IUIAutomationElement) -> bool {
-        self.name_and_role
-            .as_ref()
-            .is_some_and(|(name, _)| !name.is_empty())
-            && self.name_and_role == Self::name_and_role_of(other)
+    pub fn has_same_name_as(&self, other: &Self) -> bool {
+        !self.name.is_empty() && self.name == other.name
     }
 
-    fn name_and_role_of(element: &IUIAutomationElement) -> Option<(BSTR, UIA_CONTROLTYPE_ID)> {
-        unsafe {
-            Some((
-                element.CurrentName().ok()?,
-                element.CurrentControlType().ok()?,
-            ))
-        }
+    pub fn reads_like(&self, other: &Self) -> bool {
+        self.has_same_name_as(other) && self.role == other.role
+    }
+}
+
+impl fmt::Display for KnownElement {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name_in_one_line: String = self
+            .name
+            .replace(['\r', '\n'], " ")
+            .chars()
+            .take(Self::LONGEST_SHOWN_NAME)
+            .collect();
+        write!(formatter, "{} \"{name_in_one_line}\"", self.role)
     }
 }
 
@@ -104,9 +130,37 @@ pub struct FoundElement {
     pub info: ElementInfo,
 }
 
+impl FoundElement {
+    const WIDEST_GAP_IN_SPLIT_BUTTON: i32 = 3;
+
+    pub fn leads_to_same_place_as(&self, other: &Self) -> bool {
+        let is_nested = self.is_inside(other) || other.is_inside(self);
+        let is_same_link = self.info.role == LINK_ROLE
+            && other.info.role == LINK_ROLE
+            && self.info.value.is_some()
+            && self.info.value == other.info.value;
+        let are_halves_of_split_button = [self, other]
+            .iter()
+            .any(|half| half.info.role == SPLIT_BUTTON_ROLE)
+            && self
+                .info
+                .area
+                .grown_by(Self::WIDEST_GAP_IN_SPLIT_BUTTON)
+                .intersection(other.info.area)
+                .is_some();
+        is_nested || is_same_link || are_halves_of_split_button
+    }
+
+    pub fn is_inside(&self, other: &Self) -> bool {
+        let (area, other_area) = (self.info.area, other.info.area);
+        other_area.contains(area.center()) && area.pixel_count() <= other_area.pixel_count()
+    }
+}
+
 #[derive(Clone)]
 pub struct TextHolder {
     pub element: UiElement,
+    pub is_document: bool,
     pub shows_pdf: bool,
 }
 
@@ -118,15 +172,22 @@ pub struct MainText {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Closeness {
+    PartOfName,
+    Identifier,
+    WholeName,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LabelFit {
-    pub is_exact: bool,
+    pub closeness: Closeness,
     pub is_interactive: bool,
     pub is_enabled: bool,
 }
 
 impl LabelFit {
     pub const PERFECT: Self = Self {
-        is_exact: true,
+        closeness: Closeness::WholeName,
         is_interactive: true,
         is_enabled: true,
     };
@@ -136,6 +197,8 @@ impl LabelFit {
 pub struct LabelMatch {
     pub fit: LabelFit,
     pub control: FoundElement,
+    pub innermost: FoundElement,
+    pub rivals: Vec<FoundElement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -147,15 +210,23 @@ pub struct ElementIdentity {
     pub earlier_twins: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sight {
+    InSight,
+    OutOfSight,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ElementQuery {
     pub find: Option<String>,
     pub inside: Option<Area>,
+    pub reaches_out_of_sight: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ElementListing {
     pub elements: Vec<ElementInfo>,
+    pub out_of_sight: Vec<ElementInfo>,
     pub omitted_count: usize,
     pub is_incomplete: bool,
 }

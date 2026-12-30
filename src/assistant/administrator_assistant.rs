@@ -11,6 +11,7 @@ use windows::core::{Error, GUID};
 
 use super::helpers::is_windows_error;
 use super::models::{Answer, Hiring, Order, PipeFlow, StartingState};
+use super::opening_helper::OpeningHelper;
 use super::pipe::Pipe;
 use crate::call::Call;
 use crate::report::Report;
@@ -64,7 +65,8 @@ impl AdministratorAssistant {
                 Ok(Answer::Done(report)) => return Ok(Ok(report)),
                 Ok(Answer::Failed(reason)) => return Ok(Err(reason)),
                 Ok(Answer::PleaseOpen(request)) => {
-                    let outcome = AppLauncher::open(&request).map_err(|error| format!("{error:#}"));
+                    let outcome =
+                        OpeningHelper::open(&request).map_err(|error| format!("{error:#}"));
                     Pipe::send(&mut self.orders, &Order::Opened(outcome))?;
                 }
                 Ok(Answer::Ready) => {}

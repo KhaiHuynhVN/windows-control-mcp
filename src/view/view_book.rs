@@ -110,11 +110,18 @@ impl ViewBook {
             .as_ref()
             .map(|window| WindowFinder::popups_of(window.id))
             .unwrap_or_default();
+        let system_panels = if scene.is_seen_on_screen() {
+            WindowFinder::system_panels()
+        } else {
+            Vec::new()
+        };
         layout
             .into_iter()
             .enumerate()
             .filter(|(depth, place)| {
-                *depth >= depth_of_window || popups.iter().any(|popup| popup.id == place.id)
+                *depth >= depth_of_window
+                    || popups.iter().any(|popup| popup.id == place.id)
+                    || system_panels.contains(&place.id)
             })
             .map(|(_, place)| place)
             .filter(|place| place.area.intersection(scene.area).is_some())

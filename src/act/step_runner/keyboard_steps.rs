@@ -3,14 +3,16 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use super::StepRunner;
-use crate::act::models::{Step, TypingMethod};
-use crate::clipboard::{Clipboard, ClipboardContent};
+use crate::act::models::{Action, Step, TypingMethod};
+use crate::clipboard::Clipboard;
 use crate::element::ElementActor;
 use crate::input::{InputDriver, KeyChord, KeyParser, Pacer, UserGuard};
+use crate::text::with_windows_line_breaks;
 use crate::window::WindowFinder;
 
 impl StepRunner<'_> {
     const PASTE_SETTLE: Duration = Duration::from_millis(300);
+    const PATIENCE_FOR_PASTE: Duration = Duration::from_secs(5);
     const BUTTONS_TO_KEYS: Duration = Duration::from_millis(110);
     const PATIENCE_FOR_TEXT_FIELD: Duration = Duration::from_secs(1);
     const FOCUS_INTERVAL: Duration = Duration::from_millis(30);
@@ -18,7 +20,7 @@ impl StepRunner<'_> {
     pub(super) fn type_text(&mut self, step: &Step) -> Result<()> {
         let text = Self::required(step.text.as_deref(), "text")?;
         if step.at.is_some() {
-            let reserved = self.go_to(step.at.as_ref())?;
+            let reserved = self.go_to_press(step.at.as_ref())?;
             self.work_in_window_under_pointer();
             self.desktop
                 .input
@@ -179,20 +181,20 @@ impl StepRunner<'_> {
     }
 
     fn paste(&mut self, text: &str) -> Result<()> {
-        let previous = Clipboard::read().unwrap_or(ClipboardContent::Empty);
-        Clipboard::write_text(text)?;
-        let outcome = self
-            .press("ctrl+v")
-            .and_then(|()| self.pacer.pause(Self::PASTE_SETTLE));
-        let restored = match previous {
-            ClipboardContent::Text(previous_text) => Clipboard::write_text(&previous_text),
-            ClipboardContent::Empty => Ok(()),
-            ClipboardContent::Files(_) | ClipboardContent::Image(_) => {
-                self.note("the clipboard now holds the pasted text instead of the user's copy");
-                Ok(())
-            }
+        self.pacer.give_way_before_keys()?;
+        let users_content = Clipboard::set_aside().unwrap_or_default();
+        Clipboard::write_text_without_history(&with_windows_line_breaks(text))?;
+        let outcome = if ElementActor::paste_into_classic_field_in_focus() {
+            Ok(())
+        } else {
+            self.press("ctrl+v")
+                .and_then(|()| self.pacer.pause(Self::PASTE_SETTLE))
+                .and_then(|()| self.wait_while_app_is_busy(Action::Type, Self::PATIENCE_FOR_PASTE))
         };
-        outcome.and(restored)
+        if users_content.is_none() {
+            self.note("what the user had copied could not be kept, so the clipboard is empty now");
+        }
+        outcome.and(Clipboard::put_back(&users_content.unwrap_or_default()))
     }
 
     fn press(&mut self, keys: &str) -> Result<()> {

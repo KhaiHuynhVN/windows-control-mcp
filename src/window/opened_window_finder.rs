@@ -52,6 +52,7 @@ impl OpenedWindowFinder {
             .filter(|window| {
                 !self.known_windows.contains(&window.id)
                     && WindowFinder::has_taskbar_button(window.id) == are_main_windows
+                    && !WindowFinder::is_system_panel(window.id)
             })
             .collect()
     }

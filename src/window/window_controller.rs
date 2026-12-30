@@ -30,6 +30,7 @@ impl WindowController {
         }
         for _ in 0..Self::ACTIVATION_ATTEMPTS {
             if Self::is_in_front(id) {
+                Self::wait_until(|| !WindowFinder::is_on_another_desktop(window));
                 return Ok(());
             }
             InputDriver::send_motionless_input();
@@ -43,6 +44,7 @@ impl WindowController {
             }
             let does_app_keep_own_dialog_in_front = || WindowFinder::is_owned_by(Self::front(), id);
             if Self::wait_until(|| Self::is_in_front(id)) || does_app_keep_own_dialog_in_front() {
+                Self::wait_until(|| !WindowFinder::is_on_another_desktop(window));
                 return Ok(());
             }
             if WindowFinder::is_part_of_shell(Self::front()) {
@@ -50,8 +52,11 @@ impl WindowController {
                 Self::wait_until(|| !WindowFinder::is_part_of_shell(Self::front()));
             }
         }
-        let blocker = WindowFinder::active()
-            .map_or_else(|| "nothing".to_owned(), |blocker| blocker.to_string());
+        let blocker = WindowFinder::active().with_context(|| {
+            format!(
+                "Windows did not bring {id} to the front; the lock screen or a UAC prompt may be showing, which only the user can deal with"
+            )
+        })?;
         bail!("Windows kept {blocker} in front of {id}")
     }
 

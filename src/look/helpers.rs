@@ -42,6 +42,13 @@ pub fn describe_surroundings(
     format!("{active}{pointer}")
 }
 
+pub fn describe_missing_window(window: &WindowInfo) -> String {
+    format!(
+        "{window} keeps itself out of pictures, so its place looks empty or shows what is behind it; read it with target={} and include=[\"elements\"] or [\"content\"], then point at its labels or ids",
+        window.id
+    )
+}
+
 pub fn describe_change(change: &FrameChange, view: &View, step_number: usize) -> String {
     let Some(area) = change.area else {
         return format!("nothing in this picture has changed since step {step_number}");
@@ -89,11 +96,18 @@ pub fn describe_element(element: &ElementInfo, view: &View) -> String {
     } else {
         format!(" [{states}]")
     };
+    let place = if element.is_in_sight() {
+        format!(
+            " at {}",
+            describe_point(view.point_in_image(element.area.center()))
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "{}{} {element}{value} at {}{state_text}",
+        "{}{} {element}{value}{place}{state_text}",
         "  ".repeat(element.depth),
         element.id,
-        describe_point(view.point_in_image(element.area.center())),
     )
 }
 
@@ -159,6 +173,12 @@ pub fn describe_window(window: &WindowInfo) -> String {
             .runs_as_administrator
             .then_some("runs as administrator"),
         window.is_not_responding.then_some("not responding"),
+        window
+            .is_on_another_desktop
+            .then_some("on another virtual desktop, activate goes there"),
+        window
+            .keeps_out_of_pictures
+            .then_some("keeps itself out of pictures"),
     ];
     std::iter::once(format!("{window}"))
         .chain((window.state != WindowState::Minimized).then(|| format!("at {}", window.area)))

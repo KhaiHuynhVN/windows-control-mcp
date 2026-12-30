@@ -1,21 +1,26 @@
 use anyhow::{Context, Result, bail};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
-    GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, RealGetWindowClassW, WS_CAPTION,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
+    FindWindowExW, FindWindowW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
+    GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowDisplayAffinity,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    RealGetWindowClassW, WDA_NONE, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WindowFromPoint,
 };
-use windows::core::{BOOL, PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 use super::models::{AppWindow, WindowId, WindowInfo, WindowPlace, WindowState};
 use super::process_inspector::ProcessInspector;
+use super::spoken_title::SpokenTitle;
+use super::virtual_desktops::VirtualDesktops;
+use super::window_stack::WindowStack;
 use crate::geometry::{Area, Point};
+use crate::screen::Monitors;
 use crate::text::{comparable, contains_start_of_words, contains_words, with_joined_marks};
 
 pub struct WindowFinder;
@@ -26,18 +31,33 @@ impl WindowFinder {
     const TASKBAR_CLASS: PCWSTR = w!("Shell_TrayWnd");
     const MENU_CLASS: &'static str = "#32768";
     const CORE_WINDOW_CLASS: &'static str = "Windows.UI.Core.CoreWindow";
+    const LAYER_THAT_CLOSES_PANELS_CLASS: &'static str = "Shell_LightDismissOverlay";
     const DESKTOP_CLASSES: [&'static str; 2] = ["Progman", "WorkerW"];
     const LONGEST_CLASS_NAME: usize = 256;
     const SUGGESTION_COUNT: usize = 15;
+    const PROBES_PER_SIDE: i32 = 5;
     const PROGRAM_SUFFIX: &'static str = ".exe";
 
     pub fn list() -> Vec<WindowInfo> {
         let mut processes = ProcessInspector::default();
         Self::visible_handles()
             .into_iter()
+            .chain(Self::handles_on_other_desktops())
+            .filter(|&handle| Self::is_worth_naming(handle))
+            .map(|handle| Self::inspect(handle, &mut processes))
+            .collect()
+    }
+
+    pub fn missing_from_picture_of(area: Area) -> Vec<WindowInfo> {
+        let mut processes = ProcessInspector::default();
+        WindowStack::of_apps_front_to_back()
+            .into_iter()
+            .filter(|&handle| Self::keeps_out_of_pictures(handle))
+            .filter(|&handle| Self::is_shown(handle) && Self::is_worth_naming(handle))
             .filter(|&handle| {
-                let is_named = !Self::title(handle).is_empty();
-                (is_named || Self::has_title_bar(handle)) && !Self::is_desktop(handle)
+                Self::visible_area(handle)
+                    .intersection(area)
+                    .is_some_and(|shared| Self::is_on_top_somewhere_in(shared, handle.into()))
             })
             .map(|handle| Self::inspect(handle, &mut processes))
             .collect()
@@ -70,6 +90,7 @@ impl WindowFinder {
         }
         Self::list().into_iter().find(|candidate| {
             candidate.process_id == window.process_id
+                && !candidate.is_on_another_desktop
                 && Self::has_taskbar_button(candidate.id)
                 && !windows_before.contains(&candidate.id)
         })
@@ -158,7 +179,19 @@ impl WindowFinder {
             .collect();
         match matching.as_slice() {
             [only] => Ok((*only).clone()),
-            [] => bail!(Self::not_found_message(query, &windows)),
+            [] => {
+                let mut partly_matching = windows
+                    .iter()
+                    .filter(|window| contains_words(&comparable(&window.title), &wanted))
+                    .peekable();
+                if partly_matching.peek().is_some() {
+                    bail!(
+                        "\"{query}\" is only a part of a title, so name the window by its id: {}",
+                        Self::name_all(partly_matching)
+                    );
+                }
+                bail!(Self::not_found_message(query, &windows))
+            }
             several => bail!(
                 "{} windows match \"{query}\", so name one by its id: {}",
                 several.len(),
@@ -191,7 +224,10 @@ impl WindowFinder {
     pub fn layout() -> Vec<WindowPlace> {
         Self::visible_handles()
             .into_iter()
-            .filter(|&handle| !Self::lets_clicks_through(handle))
+            .filter(|&handle| {
+                !Self::lets_clicks_through(handle)
+                    && !Self::is_layer_that_closes_panels(handle.into())
+            })
             .map(|handle| WindowPlace {
                 id: handle.into(),
                 area: Self::visible_area(handle),
@@ -243,23 +279,50 @@ impl WindowFinder {
             && !Self::is_cloaked(handle)
     }
 
+    pub fn is_on_another_desktop(handle: HWND) -> bool {
+        Self::is_cloaked(handle) && VirtualDesktops::is_on_another_one(handle)
+    }
+
     pub fn is_blocked_by_dialog(id: WindowId) -> bool {
         !unsafe { IsWindowEnabled(id.handle()) }.as_bool()
     }
 
-    pub fn is_covered_by_another_app(window: &WindowInfo) -> bool {
+    pub fn is_covered(window: &WindowInfo) -> bool {
         let process_id = Self::process_id(window.id.handle());
+        let is_main_window_beside_it = |other: WindowId| {
+            Self::has_taskbar_button(other) && !Self::is_owned_by(other, window.id)
+        };
+        !Self::is_system_panel(window.id)
+            && WindowStack::of_apps_front_to_back()
+                .into_iter()
+                .take_while(|&handle| WindowId::from(handle) != window.id)
+                .filter(|&handle| Self::is_shown(handle) && !Self::lets_clicks_through(handle))
+                .filter(|&handle| {
+                    Self::process_id(handle) != process_id
+                        || is_main_window_beside_it(handle.into())
+                })
+                .any(|handle| {
+                    Self::visible_area(handle)
+                        .intersection(window.area)
+                        .is_some()
+                })
+    }
+
+    pub fn system_panels() -> Vec<WindowId> {
+        let of_apps = WindowStack::of_apps_front_to_back();
         Self::visible_handles()
             .into_iter()
-            .take_while(|&handle| WindowId::from(handle) != window.id)
-            .filter(|&handle| {
-                Self::process_id(handle) != process_id && !Self::lets_clicks_through(handle)
-            })
-            .any(|handle| {
-                Self::visible_area(handle)
-                    .intersection(window.area)
-                    .is_some()
-            })
+            .filter(|handle| !of_apps.contains(handle))
+            .map(WindowId::from)
+            .collect()
+    }
+
+    pub fn is_system_panel(id: WindowId) -> bool {
+        Self::is_on_screen(id) && !WindowStack::of_apps_front_to_back().contains(&id.handle())
+    }
+
+    pub fn is_layer_that_closes_panels(id: WindowId) -> bool {
+        Self::class_name(id.handle()) == Self::LAYER_THAT_CLOSES_PANELS_CLASS
     }
 
     pub fn belong_to_same_process(first: WindowId, second: WindowId) -> bool {
@@ -268,9 +331,15 @@ impl WindowFinder {
     }
 
     pub fn visible_area(handle: HWND) -> Area {
-        Self::dwm_attribute::<RECT>(handle, DWMWA_EXTENDED_FRAME_BOUNDS)
+        let framed_area = Self::dwm_attribute::<RECT>(handle, DWMWA_EXTENDED_FRAME_BOUNDS)
             .unwrap_or_else(|| Self::outer_rect(handle))
-            .into()
+            .into();
+        let is_maximized = unsafe { IsZoomed(handle) }.as_bool();
+        if is_maximized {
+            Monitors::part_shown_when_maximized(handle, framed_area)
+        } else {
+            framed_area
+        }
     }
 
     pub fn outer_rect(handle: HWND) -> RECT {
@@ -295,16 +364,57 @@ impl WindowFinder {
 
     fn inspect(handle: HWND, processes: &mut ProcessInspector) -> WindowInfo {
         let process_id = Self::process_id(handle);
+        let written_title = Self::title(handle);
+        let title = if !written_title.is_empty() {
+            written_title
+        } else if Self::has_title_bar(handle) {
+            SpokenTitle::of(handle).unwrap_or_default()
+        } else {
+            Self::title_of_view_inside(handle)
+        };
         WindowInfo {
             id: handle.into(),
-            title: Self::title(handle),
+            title,
             process_id,
             process: processes.describe(process_id),
             area: Self::visible_area(handle),
             state: Self::state(handle),
             is_active: unsafe { GetForegroundWindow() } == handle,
             is_not_responding: unsafe { IsHungAppWindow(handle) }.as_bool(),
+            is_on_another_desktop: Self::is_on_another_desktop(handle),
+            keeps_out_of_pictures: Self::keeps_out_of_pictures(handle),
         }
+    }
+
+    fn is_worth_naming(handle: HWND) -> bool {
+        let has_name =
+            !Self::title(handle).is_empty() || !Self::title_of_view_inside(handle).is_empty();
+        let is_within_reach = || {
+            Self::state(handle) == WindowState::Minimized
+                || Self::visible_area(handle)
+                    .intersection(Monitors::whole_desktop())
+                    .is_some()
+        };
+        let is_nameless_app_window = || Self::has_title_bar(handle) && is_within_reach();
+        !Self::is_desktop(handle) && (has_name || is_nameless_app_window())
+    }
+
+    fn title_of_view_inside(frame: HWND) -> String {
+        let view_class = HSTRING::from(Self::CORE_WINDOW_CLASS);
+        unsafe { FindWindowExW(Some(frame), None, &view_class, PCWSTR::null()) }
+            .map(Self::title)
+            .unwrap_or_default()
+    }
+
+    fn is_on_top_somewhere_in(area: Area, id: WindowId) -> bool {
+        area.evenly_spread_points(Self::PROBES_PER_SIDE)
+            .any(|point| Self::id_at(point) == Some(id))
+    }
+
+    fn keeps_out_of_pictures(handle: HWND) -> bool {
+        let mut affinity = WDA_NONE.0;
+        let is_known = unsafe { GetWindowDisplayAffinity(handle, &mut affinity) }.is_ok();
+        is_known && affinity != WDA_NONE.0
     }
 
     pub fn process_id(handle: HWND) -> u32 {
@@ -380,27 +490,24 @@ impl WindowFinder {
     }
 
     fn visible_handles() -> Vec<HWND> {
-        let mut handles: Vec<HWND> = Vec::new();
-        unsafe {
-            let _ = EnumWindows(
-                Some(Self::remember_handle),
-                LPARAM(&raw mut handles as isize),
-            );
-        }
-        handles
+        WindowStack::front_to_back()
             .into_iter()
-            .filter(|&handle| {
-                unsafe { IsWindowVisible(handle) }.as_bool()
-                    && !Self::is_cloaked(handle)
-                    && !Self::visible_area(handle).is_empty()
-            })
+            .filter(|&handle| Self::is_shown(handle))
             .collect()
     }
 
-    unsafe extern "system" fn remember_handle(handle: HWND, handles: LPARAM) -> BOOL {
-        let handles = unsafe { &mut *(handles.0 as *mut Vec<HWND>) };
-        handles.push(handle);
-        true.into()
+    fn handles_on_other_desktops() -> Vec<HWND> {
+        WindowStack::of_apps_front_to_back()
+            .into_iter()
+            .filter(|&handle| unsafe { IsWindowVisible(handle) }.as_bool())
+            .filter(|&handle| Self::is_on_another_desktop(handle))
+            .collect()
+    }
+
+    fn is_shown(handle: HWND) -> bool {
+        unsafe { IsWindowVisible(handle) }.as_bool()
+            && !Self::is_cloaked(handle)
+            && !Self::visible_area(handle).is_empty()
     }
 
     fn not_found_message(query: &str, windows: &[WindowInfo]) -> String {

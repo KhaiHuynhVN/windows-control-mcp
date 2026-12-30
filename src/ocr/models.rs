@@ -15,6 +15,7 @@ pub struct RecognizedLine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TextFit {
     pub is_whole: bool,
+    pub fills_line: bool,
     pub has_same_marks: bool,
 }
 
@@ -59,7 +60,7 @@ impl RecognizedLine {
         }
         let (fit, area) = (0..self.words.len())
             .flat_map(|start| Self::passages_as_long_as(&self.words[start..], &wanted))
-            .filter_map(|words| Some((Self::compare(words, &wanted)?, Self::enclosing(words)?)))
+            .filter_map(|words| Some((self.compare(words, &wanted)?, Self::enclosing(words)?)))
             .reduce(|best, next| if next.0 > best.0 { next } else { best })?;
         Some(WrittenText {
             fit,
@@ -92,7 +93,7 @@ impl RecognizedLine {
         (shortest..=words.len().min(shortest + 1)).map(|count| &words[..count])
     }
 
-    fn compare(words: &[RecognizedWord], wanted: &str) -> Option<TextFit> {
+    fn compare(&self, words: &[RecognizedWord], wanted: &str) -> Option<TextFit> {
         let written: String = words
             .iter()
             .map(|word| comparable(&word.text))
@@ -108,6 +109,7 @@ impl RecognizedLine {
         .filter_map(|(written, wanted, has_same_marks)| {
             contains_words(written, wanted).then(|| TextFit {
                 is_whole: written == wanted,
+                fills_line: words.len() == self.words.len(),
                 has_same_marks,
             })
         })

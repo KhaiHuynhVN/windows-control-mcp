@@ -1,10 +1,11 @@
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GA_PARENT, GetAncestor, IsWindowVisible,
+    EnumChildWindows, GA_PARENT, GA_ROOTOWNER, GetAncestor, IsWindowVisible,
 };
 use windows::core::BOOL;
 
 use super::window_finder::WindowFinder;
+use super::window_stack::WindowStack;
 use crate::geometry::Area;
 
 pub struct ChildWindows;
@@ -12,6 +13,7 @@ pub struct ChildWindows;
 impl ChildWindows {
     const WPF_CLASS_PREFIX: &'static str = "HwndWrapper[";
     const CHROMIUM_PAGE_CLASS: &'static str = "Chrome_RenderWidgetHostHWND";
+    const CONSOLE_IN_TERMINAL_CLASS: &'static str = "PseudoConsoleWindow";
 
     pub fn owner_processes(window: HWND) -> Vec<u32> {
         let mut owners: Vec<u32> = std::iter::once(window)
@@ -22,6 +24,17 @@ impl ChildWindows {
         owners.sort_unstable();
         owners.dedup();
         owners
+    }
+
+    pub fn shells_in_terminal(window: HWND) -> Vec<u32> {
+        WindowStack::of_apps_front_to_back()
+            .into_iter()
+            .filter(|&handle| {
+                WindowFinder::class_name(handle) == Self::CONSOLE_IN_TERMINAL_CLASS
+                    && unsafe { GetAncestor(handle, GA_ROOTOWNER) } == window
+            })
+            .map(WindowFinder::process_id)
+            .collect()
     }
 
     pub fn has_wpf_content(window: HWND) -> bool {
@@ -63,12 +76,12 @@ impl ChildWindows {
         WindowFinder::class_name(window) == Self::CHROMIUM_PAGE_CLASS
     }
 
-    fn is_shown(window: HWND) -> bool {
+    pub fn is_shown(window: HWND) -> bool {
         unsafe { IsWindowVisible(window) }.as_bool()
             && !Area::from(WindowFinder::outer_rect(window)).is_empty()
     }
 
-    fn descendants(window: HWND) -> Vec<HWND> {
+    pub fn descendants(window: HWND) -> Vec<HWND> {
         let mut handles: Vec<HWND> = Vec::new();
         unsafe {
             let _ = EnumChildWindows(

@@ -1,23 +1,23 @@
 mod aiming;
+mod control_steps;
 mod keyboard_steps;
 mod mouse_steps;
+mod picture_steps;
 mod window_steps;
 
+use std::borrow::Cow;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use super::condition_checker::ConditionChecker;
 use super::models::{Action, Condition, Focus, NeedsAdministrator, Step};
 use super::scene_settler::SceneSettler;
 use super::target_resolver::TargetResolver;
-use crate::clipboard::Clipboard;
 use crate::desktop::Desktop;
-use crate::element::{ElementActor, UiElement};
+use crate::element::ElementActor;
 use crate::input::{Hand, Pacer};
-use crate::look::{LookRequest, Looker, SceneFinder};
 use crate::report::Report;
-use crate::screen::Stability;
 use crate::view::Scene;
 use crate::window::{WindowController, WindowFinder, WindowInfo};
 
@@ -26,6 +26,7 @@ pub struct StepRunner<'session> {
     pacer: &'session Pacer,
     focus: Focus<'session>,
     step_number: usize,
+    has_acted: bool,
     report: Report,
 }
 
@@ -35,12 +36,8 @@ impl<'session> StepRunner<'session> {
     const DEFAULT_REPEATS_UNTIL: u32 = 20;
     const CONDITION_INTERVAL: Duration = Duration::from_millis(150);
     const BUSY_CHECK_INTERVAL: Duration = Duration::from_millis(15);
-    const PATIENCE_FOR_NEXT_WINDOW: Duration = Duration::from_secs(1);
+    const PATIENCE_FOR_NEXT_WINDOW: Duration = Duration::from_millis(2500);
     const NEXT_WINDOW_INTERVAL: Duration = Duration::from_millis(50);
-    const PATIENCE_FOR_VALUE: Duration = Duration::from_millis(500);
-    const VALUE_INTERVAL: Duration = Duration::from_millis(30);
-    const PATIENCE_FOR_FOCUS: Duration = Duration::from_millis(500);
-    const FOCUS_CHECK_INTERVAL: Duration = Duration::from_millis(30);
 
     pub fn new(
         desktop: &'session mut Desktop,
@@ -52,6 +49,7 @@ impl<'session> StepRunner<'session> {
             pacer,
             focus,
             step_number: 0,
+            has_acted: false,
             report: Report::default(),
         }
     }
@@ -68,16 +66,18 @@ impl<'session> StepRunner<'session> {
         if step.action == Action::WaitFor {
             return self.wait_for(step);
         }
+        let repetition = Self::repetition_of(step);
+        let step_at = |turn: u32| if turn == 0 { step } else { &*repetition };
         let Some(until) = &step.until else {
-            return (0..step.times.unwrap_or(1)).try_for_each(|_| self.perform(step));
+            return (0..step.times.unwrap_or(1)).try_for_each(|turn| self.perform(step_at(turn)));
         };
         ConditionChecker::ensure_complete(until)?;
         let repeats = step.times.unwrap_or(Self::DEFAULT_REPEATS_UNTIL);
-        for _ in 0..repeats {
+        for turn in 0..repeats {
             if self.holds(until) {
                 return Ok(());
             }
-            self.perform(step)?;
+            self.perform(step_at(turn))?;
             self.pacer.pause(Self::CONDITION_INTERVAL)?;
         }
         ensure!(
@@ -85,6 +85,18 @@ impl<'session> StepRunner<'session> {
             "the until condition still does not hold after {repeats} times"
         );
         Ok(())
+    }
+
+    fn repetition_of(step: &Step) -> Cow<'_, Step> {
+        let does_target_move_away = step.action == Action::Scroll;
+        if does_target_move_away {
+            Cow::Owned(Step {
+                at: None,
+                ..step.clone()
+            })
+        } else {
+            Cow::Borrowed(step)
+        }
     }
 
     pub fn note(&mut self, text: impl AsRef<str>) {
@@ -103,12 +115,19 @@ impl<'session> StepRunner<'session> {
     fn perform(&mut self, step: &Step) -> Result<()> {
         self.pacer.checkpoint()?;
         self.follow_front_window();
-        if step.action.uses_mouse_or_keyboard() {
-            self.wait_while_app_is_busy(Self::timeout(step))?;
+        if step.action.can_change_what_app_shows() {
+            self.wait_while_app_is_busy(step.action, Self::timeout(step))?;
         }
         if step.action.changes_window_in_front() {
             self.pacer.give_way(Hand::Keyboard)?;
         }
+        self.carry_out(step)?;
+        self.has_acted |=
+            step.action.can_change_what_app_shows() || step.action.changes_window_in_front();
+        Ok(())
+    }
+
+    fn carry_out(&mut self, step: &Step) -> Result<()> {
         match step.action {
             Action::Move => self.move_pointer(step),
             Action::Click => self.click(step),
@@ -131,23 +150,13 @@ impl<'session> StepRunner<'session> {
                 self.wait_if_early_presses_are_ignored(&element)?;
                 ElementActor::invoke(&element)
             }
-            Action::SetValue => {
-                let value = Self::required(step.value.as_deref(), "value")?;
-                let element = self.element(step)?;
-                ElementActor::set_value(&element, value)?;
-                self.compare_with_wanted_value(&element, value)
-            }
-            Action::Toggle => ElementActor::toggle(&self.element(step)?),
-            Action::Expand => ElementActor::expand(&self.element(step)?),
-            Action::Collapse => ElementActor::collapse(&self.element(step)?),
-            Action::Select => ElementActor::select(&self.element(step)?),
-            Action::Reveal => ElementActor::reveal(&self.element(step)?),
-            Action::Focus => {
-                let element = self.element(step)?;
-                ElementActor::focus(&element)?;
-                self.pacer.forget_touch_in_same_app();
-                self.compare_with_wanted_focus(&element)
-            }
+            Action::SetValue => self.set_value(step),
+            Action::Toggle => self.toggle(step),
+            Action::Expand => self.expand(step),
+            Action::Collapse => self.collapse(step),
+            Action::Select => self.select(step),
+            Action::Reveal => self.reveal(step),
+            Action::Focus => self.move_focus(step),
             Action::Open => self.open(step),
             Action::Activate => self.activate(step),
             Action::Close => self.close(step),
@@ -164,41 +173,10 @@ impl<'session> StepRunner<'session> {
                 Ok(())
             }
             Action::Place => self.place(step),
-            Action::Copy => Clipboard::write_text(Self::required(step.text.as_deref(), "text")?),
+            Action::Copy => self.copy(step),
             Action::Look => self.take_picture(step),
             Action::Elevate => self.elevate(),
         }
-    }
-
-    fn compare_with_wanted_value(&mut self, element: &UiElement, wanted: &str) -> Result<()> {
-        let mut other_value = None;
-        self.pacer
-            .wait_until(Self::PATIENCE_FOR_VALUE, Self::VALUE_INTERVAL, || {
-                other_value = ElementActor::value_other_than(element, wanted);
-                other_value.is_none()
-            })?;
-        if let Some(value) = other_value {
-            self.note(format!("the control shows \"{value}\" after that"));
-        }
-        Ok(())
-    }
-
-    fn compare_with_wanted_focus(&mut self, element: &UiElement) -> Result<()> {
-        let reader = &self.desktop.element_reader;
-        let has_focus =
-            self.pacer
-                .wait_until(Self::PATIENCE_FOR_FOCUS, Self::FOCUS_CHECK_INTERVAL, || {
-                    reader.has_focus_within(element)
-                })?;
-        if !has_focus {
-            let holder = reader
-                .focused_control()
-                .map_or_else(|| "nothing".to_owned(), |control| control.to_string());
-            self.note(format!(
-                "the element did not take the keyboard focus, {holder} has it; click the field instead"
-            ));
-        }
-        Ok(())
     }
 
     fn follow_front_window(&mut self) {
@@ -228,19 +206,30 @@ impl<'session> StepRunner<'session> {
         )
     }
 
-    fn wait_while_app_is_busy(&self, timeout: Duration) -> Result<()> {
-        let is_free = self
-            .pacer
+    fn wait_while_app_is_busy(&self, action: Action, timeout: Duration) -> Result<()> {
+        let mut busy_window = None;
+        self.pacer
             .wait_until(timeout, Self::BUSY_CHECK_INTERVAL, || {
-                !WindowFinder::active_id().is_some_and(WindowController::is_busy)
+                busy_window = self
+                    .windows_that_take(action)
+                    .into_iter()
+                    .find(|window| WindowController::is_busy(window.id));
+                busy_window.is_none()
             })?;
-        ensure!(
-            is_free,
-            "{} has been busy for {} ms, so nothing more was sent; look again later",
-            WindowFinder::active().map_or_else(|| "the app".to_owned(), |app| app.to_string()),
-            timeout.as_millis()
-        );
-        Ok(())
+        busy_window.map_or(Ok(()), |window| {
+            Err(anyhow!(
+                "{window} has been busy for {} ms, so nothing more was sent; look again later",
+                timeout.as_millis()
+            ))
+        })
+    }
+
+    fn windows_that_take(&self, action: Action) -> Vec<WindowInfo> {
+        if action.uses_mouse_or_keyboard() {
+            WindowFinder::active().into_iter().collect()
+        } else {
+            TargetResolver::windows_to_search(self.desktop, self.focus)
+        }
     }
 
     fn wait_until_stable(&mut self, step: &Step) -> Result<()> {
@@ -256,23 +245,16 @@ impl<'session> StepRunner<'session> {
                 ..view.scene
             })
         };
-        let timeout = Self::timeout(step);
-        let stability = SceneSettler::wait_until_stable(
+        let remark = SceneSettler::wait_until_stable(
             self.desktop,
             find_scene,
             focus.front.working_window(),
             Duration::from_millis(step.quiet_ms.unwrap_or(Self::DEFAULT_QUIET_MS)),
-            timeout,
+            Self::timeout(step),
             self.pacer,
         )?;
-        match stability {
-            Stability::Stable => {}
-            Stability::StillWorking => {
-                self.note("nothing moves any more, but the app is still busy");
-            }
-            Stability::StillChanging => {
-                self.note(format!("still changing after {} ms", timeout.as_millis()));
-            }
+        if let Some(remark) = remark {
+            self.note(remark);
         }
         Ok(())
     }
@@ -290,34 +272,6 @@ impl<'session> StepRunner<'session> {
             ConditionChecker::holds(self.desktop, focus, condition)
         })?;
         ensure!(is_met, "timed out after {} ms", timeout.as_millis());
-        Ok(())
-    }
-
-    fn take_picture(&mut self, step: &Step) -> Result<()> {
-        let request = LookRequest {
-            target: step.window.clone(),
-            region: step.region,
-            view: self.focus.view.map(ToOwned::to_owned),
-            ..LookRequest::default()
-        };
-        let is_specific = request.target.is_some() || request.region.is_some();
-        let scene = if is_specific {
-            SceneFinder::find(self.desktop, &request)?
-        } else {
-            TargetResolver::scene_in_focus(self.desktop, self.focus)?
-        };
-        let warning = SceneSettler::let_app_finish(
-            self.desktop,
-            &scene,
-            self.focus.front.working_window(),
-            self.pacer,
-        );
-        let picture = Looker::picture(self.desktop, scene, None)?;
-        self.note("picture");
-        if let Some(warning) = warning {
-            self.note(warning);
-        }
-        self.report.append(picture);
         Ok(())
     }
 

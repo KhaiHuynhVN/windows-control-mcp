@@ -25,6 +25,7 @@ features = [
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage_Streams",
+    "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",

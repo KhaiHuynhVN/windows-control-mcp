@@ -269,8 +269,9 @@ impl UserGuard {
             let is_press = matches!(message.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             let is_for_app_only = event.dwExtraInfo == Self::AGENT_KEY_FOR_APP_ONLY_MARK;
             let is_from_agent = is_for_app_only || event.dwExtraInfo == Self::AGENT_INPUT_MARK;
+            let may_land_elsewhere = is_from_agent && is_press && !is_for_app_only;
             let must_hold_back = if is_from_agent {
-                is_press && !is_for_app_only && Self::must_hold_back_agent_key()
+                may_land_elsewhere && Self::must_hold_back_agent_key()
             } else {
                 Self::must_hold_back_key(event, is_press)
             };
@@ -281,6 +282,17 @@ impl UserGuard {
                 is_from_agent && Self::types_a_character(VIRTUAL_KEY(event.vkCode as u16));
             if is_for_app_only || is_agent_typing {
                 return Self::PASS_WITHOUT_ASKING_OTHER_HOOKS;
+            }
+            if may_land_elsewhere {
+                let answer = unsafe { CallNextHookEx(None, code, message, details) };
+                let is_held_back_already = answer.0 != 0;
+                let has_user_stepped_in_meanwhile =
+                    !is_held_back_already && Self::must_hold_back_agent_key();
+                return if has_user_stepped_in_meanwhile {
+                    LRESULT(1)
+                } else {
+                    answer
+                };
             }
         }
         unsafe { CallNextHookEx(None, code, message, details) }
@@ -350,13 +362,14 @@ impl UserGuard {
     }
 
     fn must_hold_back_agent_key() -> bool {
-        let has_user_clicked_since_last_check = STATE.has_user_clicked.load(SeqCst);
-        if has_user_clicked_since_last_check {
+        let may_focus_have_moved =
+            STATE.has_user_clicked.load(SeqCst) || STATE.has_user_left_typing_place.load(SeqCst);
+        if may_focus_have_moved {
             STATE.held_back_agent_keys.fetch_add(1, SeqCst);
         } else {
             STATE.last_agent_key_ms.store(Self::now_ms(), SeqCst);
         }
-        has_user_clicked_since_last_check
+        may_focus_have_moved
     }
 
     fn must_hold_back_key(event: &KBDLLHOOKSTRUCT, is_press: bool) -> bool {
@@ -380,9 +393,10 @@ impl UserGuard {
         if is_physical && is_press {
             STATE.last_user_key_ms.store(Self::now_ms(), SeqCst);
             STATE.has_user_typed.store(true, SeqCst);
-            STATE
-                .has_user_left_typing_place
-                .fetch_or(Self::leaves_typing_place(key, modifier), SeqCst);
+            if Self::leaves_typing_place(key, modifier) {
+                STATE.has_user_left_typing_place.store(true, SeqCst);
+                Self::let_app_read_agents_last_keys();
+            }
         }
         false
     }

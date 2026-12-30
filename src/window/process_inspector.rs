@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use windows::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, FILETIME, HANDLE};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
@@ -22,6 +23,8 @@ pub struct ProcessInspector {
 
 impl ProcessInspector {
     const LONGEST_PATH: usize = 1024;
+    const PROCESS_CONSOLE_HOST: PROCESSINFOCLASS = PROCESSINFOCLASS(49);
+    const FLAGS_BESIDE_CONSOLE_HOST: usize = 3;
     const INTEGRITY_OF_ADMINISTRATORS: u32 = 0x3000;
     const ROOM_FOR_INTEGRITY_LABEL: usize = 8;
 
@@ -75,6 +78,25 @@ impl ProcessInspector {
             let _ = CloseHandle(process);
             path
         }
+    }
+
+    pub fn console_host(process_id: u32) -> Option<u32> {
+        let mut answer = 0usize;
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()?;
+            let status = NtQueryInformationProcess(
+                process,
+                Self::PROCESS_CONSOLE_HOST,
+                (&raw mut answer).cast(),
+                size_of_val(&answer) as u32,
+                std::ptr::null_mut(),
+            );
+            let _ = CloseHandle(process);
+            status.ok().ok()?;
+        }
+        u32::try_from(answer & !Self::FLAGS_BESIDE_CONSOLE_HOST)
+            .ok()
+            .filter(|&host| host != 0)
     }
 
     pub fn runs_same_program_as_this(process_id: u32) -> bool {

@@ -2,8 +2,10 @@ use windows::Win32::UI::Accessibility::IUIAutomationElement;
 
 use super::constants::{DECORATIVE_ROLES, INTERACTIVE_ROLES};
 use super::element_snapshot::ElementSnapshot;
-use super::models::{ElementInfo, ElementQuery, FoundElement, UiElement};
+use super::models::{ElementInfo, ElementQuery, FoundElement, Sight, UiElement};
+use crate::geometry::Area;
 use crate::text::comparable;
+use crate::window::WindowClipper;
 
 #[derive(Default)]
 pub struct ElementTree {
@@ -14,15 +16,24 @@ pub struct ElementTree {
 pub struct ElementBranch {
     pub element: UiElement,
     pub info: ElementInfo,
+    room: Option<Area>,
     children: Vec<usize>,
 }
 
 impl ElementTree {
     pub fn add(&mut self, parent: Option<usize>, element: IUIAutomationElement) -> usize {
         let index = self.branches.len();
+        let info = ElementSnapshot::describe(&element);
+        let own_window = ElementSnapshot::window_handle(&element);
+        let room = own_window.map_or_else(
+            || parent.and_then(|parent| self.branches[parent].room),
+            WindowClipper::room_around,
+        );
+        let shown_part = WindowClipper::part_shown(info.area, own_window, room);
         self.branches.push(ElementBranch {
-            info: ElementSnapshot::describe(&element),
+            info: info.showing_only(shown_part),
             element: UiElement::new(element),
+            room,
             children: Vec::new(),
         });
         if let Some(parent) = parent {
@@ -43,10 +54,10 @@ impl ElementTree {
         &self.branches[index]
     }
 
-    pub fn listing(&self, query: &ElementQuery) -> Vec<FoundElement> {
+    pub fn listing(&self, query: &ElementQuery, sight: Sight) -> Vec<FoundElement> {
         let mut found = Vec::new();
         if !self.branches.is_empty() {
-            self.collect(0, 0, None, query, &mut found);
+            self.collect(0, 0, None, query, sight, &mut found);
         }
         found
     }
@@ -68,14 +79,21 @@ impl ElementTree {
         depth: usize,
         parent: Option<&ElementInfo>,
         query: &ElementQuery,
+        sight: Sight,
         found: &mut Vec<FoundElement>,
     ) {
         let ElementBranch {
             element,
             info,
             children,
+            ..
         } = &self.branches[index];
-        let is_listed = Self::is_worth_listing(info, parent) && Self::matches(info, query);
+        let is_where_wanted = match sight {
+            Sight::InSight => info.is_in_sight() && Self::is_inside(info, query),
+            Sight::OutOfSight => !info.is_in_sight(),
+        };
+        let is_listed =
+            is_where_wanted && Self::is_worth_listing(info, parent) && Self::matches(info, query);
         if is_listed {
             found.push(FoundElement {
                 element: element.clone(),
@@ -88,7 +106,7 @@ impl ElementTree {
         let child_depth = depth + usize::from(is_listed);
         children
             .iter()
-            .for_each(|&child| self.collect(child, child_depth, Some(info), query, found));
+            .for_each(|&child| self.collect(child, child_depth, Some(info), query, sight, found));
     }
 
     fn is_worth_listing(info: &ElementInfo, parent: Option<&ElementInfo>) -> bool {
@@ -96,18 +114,19 @@ impl ElementTree {
         let repeats_parent = parent.is_some_and(|parent| {
             parent.name == info.name && (parent.role == info.role || !is_interactive)
         });
-        !info.is_offscreen
-            && !info.area.is_empty()
-            && !DECORATIVE_ROLES.contains(&info.role)
+        !DECORATIVE_ROLES.contains(&info.role)
             && !repeats_parent
             && (is_interactive || !info.name.is_empty())
     }
 
-    fn matches(info: &ElementInfo, query: &ElementQuery) -> bool {
-        let is_inside = query
+    fn is_inside(info: &ElementInfo, query: &ElementQuery) -> bool {
+        query
             .inside
-            .is_none_or(|inside| info.area.intersection(inside).is_some());
-        let has_text = query.find.as_ref().is_none_or(|wanted| {
+            .is_none_or(|inside| info.area.intersection(inside).is_some())
+    }
+
+    fn matches(info: &ElementInfo, query: &ElementQuery) -> bool {
+        query.find.as_ref().is_none_or(|wanted| {
             let wanted = comparable(wanted);
             [
                 info.name.as_str(),
@@ -117,7 +136,6 @@ impl ElementTree {
             ]
             .iter()
             .any(|text| comparable(text).contains(&wanted))
-        });
-        is_inside && has_text
+        })
     }
 }

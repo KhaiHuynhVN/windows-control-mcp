@@ -11,6 +11,7 @@ pub struct KeyParser;
 
 impl KeyParser {
     const SEPARATOR: char = '+';
+    const WORD_JOINER: char = '_';
     const SHIFT_STATES: [(u8, VIRTUAL_KEY); 3] = [(1, VK_SHIFT), (2, VK_CONTROL), (4, VK_MENU)];
 
     pub fn chords(text: &str) -> Result<Vec<KeyChord>> {
@@ -81,9 +82,10 @@ impl KeyParser {
 
     fn key(name: &str) -> Result<KeyChord> {
         let lowercase_name = name.to_lowercase();
+        let joined_name = lowercase_name.replace(Self::WORD_JOINER, "");
         if let Some(&(_, key)) = NAMED_KEYS
             .iter()
-            .find(|(known_name, _)| *known_name == lowercase_name)
+            .find(|(known_name, _)| *known_name == joined_name)
         {
             return Ok(KeyChord {
                 modifiers: Vec::new(),

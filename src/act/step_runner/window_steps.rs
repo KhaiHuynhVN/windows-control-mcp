@@ -53,10 +53,14 @@ impl StepRunner<'_> {
                 self.work_in(&window);
                 self.focus.may_close_window = false;
             }
-            None => self.note(format!(
-                "\"{app}\" started but showed no new window within {} ms",
-                timeout.as_millis()
-            )),
+            None => {
+                let window_in_front = WindowFinder::active()
+                    .map_or_else(|| "no window".to_owned(), |window| window.to_string());
+                self.note(format!(
+                    "\"{app}\" started but showed no new window within {} ms; {window_in_front} is in front",
+                    timeout.as_millis()
+                ));
+            }
         }
         Ok(())
     }

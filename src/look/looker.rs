@@ -5,15 +5,16 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 
 use super::helpers::{
-    describe_change, describe_content, describe_element, describe_matching_lines, describe_monitor,
-    describe_surroundings, describe_view, describe_window, describe_written_text,
+    describe_change, describe_content, describe_element, describe_matching_lines,
+    describe_missing_window, describe_monitor, describe_surroundings, describe_view,
+    describe_window, describe_written_text,
 };
 use super::models::{EarlierPicture, Include, LookRequest};
 use super::scene_capturer::SceneCapturer;
 use super::scene_finder::SceneFinder;
 use crate::clipboard::{Clipboard, ClipboardContent};
 use crate::desktop::Desktop;
-use crate::element::{ElementActor, ElementId, ElementQuery, MainText, UiElement};
+use crate::element::{ElementActor, ElementId, ElementInfo, ElementQuery, MainText, UiElement};
 use crate::geometry::Area;
 use crate::ocr::TextRecognizer;
 use crate::report::Report;
@@ -103,6 +104,13 @@ impl Looker {
                 CursorReader::read().as_ref(),
             ),
         ];
+        if needs_pixels {
+            lines.extend(
+                Self::windows_missing_from(&view.scene)
+                    .iter()
+                    .map(describe_missing_window),
+            );
+        }
         lines.extend(
             earlier
                 .zip(frame.as_ref())
@@ -139,6 +147,16 @@ impl Looker {
         Ok(report)
     }
 
+    fn windows_missing_from(scene: &Scene) -> Vec<WindowInfo> {
+        scene.window.as_ref().map_or_else(
+            || WindowFinder::missing_from_picture_of(scene.area),
+            |window| {
+                let missing = Some(window).filter(|window| window.keeps_out_of_pictures);
+                missing.cloned().into_iter().collect()
+            },
+        )
+    }
+
     fn element_lines(
         desktop: &mut Desktop,
         view: &View,
@@ -148,6 +166,7 @@ impl Looker {
         let query = ElementQuery {
             find: find.cloned(),
             inside: Some(view.scene.area),
+            reaches_out_of_sight: view.scene.is_whole_window,
         };
         let mut listed_ids = HashSet::new();
         let popup_lines = WindowFinder::popups_of(window.id)
@@ -190,9 +209,21 @@ impl Looker {
             desktop
                 .element_reader
                 .list(window.id.handle(), query, &mut desktop.elements)?;
-        listing
-            .elements
-            .retain(|element| listed_ids.insert(element.id));
+        [&mut listing.elements, &mut listing.out_of_sight]
+            .into_iter()
+            .for_each(|elements| elements.retain(|element| listed_ids.insert(element.id)));
+        let out_of_sight_title = (!listing.out_of_sight.is_empty()).then(|| {
+            format!(
+                "out of sight, act scrolls to them by id or label ({}):",
+                listing.out_of_sight.len()
+            )
+        });
+        let lines_of = |elements: &[ElementInfo]| {
+            elements
+                .iter()
+                .map(|element| describe_element(element, view))
+                .collect::<Vec<_>>()
+        };
         let omitted = (listing.omitted_count > 0).then(|| {
             format!(
                 "{} more elements were left out; narrow the list with find or region",
@@ -205,12 +236,9 @@ impl Looker {
         });
         Ok(
             std::iter::once(format!("{title} ({}):", listing.elements.len()))
-                .chain(
-                    listing
-                        .elements
-                        .iter()
-                        .map(|element| describe_element(element, view)),
-                )
+                .chain(lines_of(&listing.elements))
+                .chain(out_of_sight_title)
+                .chain(lines_of(&listing.out_of_sight))
                 .chain(omitted)
                 .chain(incomplete)
                 .collect(),
@@ -245,14 +273,14 @@ impl Looker {
             Some(id) => {
                 let element = desktop.elements.get(id)?;
                 MainText {
-                    text: ElementActor::read_text(&element)?,
+                    text: desktop.element_reader.text_of(&element)?,
                     element,
                     is_still_loading: false,
                 }
             }
             None => desktop
                 .element_reader
-                .main_text(Self::answering_window_behind(view)?.id.handle())?,
+                .main_content(Self::answering_window_behind(view)?.id.handle())?,
         };
         let content = match &request.find {
             Some(wanted) => describe_matching_lines(&text, wanted, Self::LONGEST_CONTENT),

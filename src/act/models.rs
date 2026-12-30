@@ -245,8 +245,17 @@ pub struct Step {
     )]
     pub text: Option<String>,
 
+    #[schemars(description = "copy: paths of files, ready to paste into a folder or attach.")]
+    pub files: Option<Vec<String>>,
+
+    #[schemars(description = "copy: path of an image file, ready to paste as a picture.")]
+    pub picture: Option<String>,
+
+    #[schemars(description = "look: also save the image, in full size, as this new .png file.")]
+    pub save_as: Option<String>,
+
     #[schemars(
-        description = "type: unicode (default), keys (real key presses, for games and virtual machines) or paste (through the clipboard, best for long text)."
+        description = "type: unicode (default), keys (real key presses, for games and virtual machines) or paste (through the clipboard, best for long text and for code, which editors would indent by themselves)."
     )]
     pub method: Option<TypingMethod>,
 
@@ -260,7 +269,7 @@ pub struct Step {
     )]
     pub keys: Option<String>,
 
-    #[schemars(description = "set_value: the new value.")]
+    #[schemars(description = "set_value: the new value, or the item to choose from a list.")]
     pub value: Option<String>,
 
     #[schemars(
@@ -289,7 +298,9 @@ pub struct Step {
     )]
     pub rect: Option<[i32; 4]>,
 
-    #[schemars(description = "wait_stable, look: [x, y, width, height] in pixels of the view.")]
+    #[schemars(
+        description = "wait_stable, look, copy: [x, y, width, height] in pixels of the view."
+    )]
     pub region: Option<[f64; 4]>,
 
     #[schemars(

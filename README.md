@@ -30,7 +30,7 @@ Other clients:
 }
 ```
 
-The `.exe` needs nothing else to run. On another 64-bit PC with Windows 10 (version 2004 or later) or Windows 11, copy it over and use its full path as the command.
+The `.exe` needs nothing else to run. On another 64-bit PC with Windows 10 (version 2004 or later) or Windows 11, copy it over and use its full path as the command. If it was downloaded from the internet, run `Unblock-File` on it once, so that the apps it opens start just like those you open yourself.
 
 ## You stay in charge
 
@@ -55,14 +55,14 @@ Returns a screenshot with a view id such as `v3`. Send coordinates back together
 |---|---|
 | `target` | `screen` (default), `all`, `monitor:2`, `active`, `taskbar`, a window id, title or process name, an element id |
 | `region`, `view` | zoom into `[x, y, width, height]` of an earlier image |
-| `include` | `image`, `elements`, `ocr`, `content`, `windows`, `clipboard` |
-| `find` | keep only matching elements or lines |
+| `include` | `image`, `elements`, `ocr`, `content` (a document or a table), `windows`, `clipboard` |
+| `find` | keep only matching elements or lines, and list elements that are scrolled out of sight |
 | `start` | continue a long `content` from this character |
 | `detail` | `low`, `normal`, `high` |
 
 ### `act`
 
-Runs a list of steps, stops at the first failure and returns a fresh image once the app has finished reacting. It also tells how much of the picture changed since the last step.
+Runs a list of steps, stops at the first failure and returns a fresh image once the app has finished reacting: no loading sign turns and the command started in a terminal has ended. It also tells how much of the picture changed since the last step.
 
 | Group | Actions |
 |---|---|
@@ -73,7 +73,11 @@ Runs a list of steps, stops at the first failure and returns a fresh image once 
 | Windows | `open`, `activate`, `close`, `minimize`, `maximize`, `restore`, `place` |
 | Other | `copy`, `look`, `elevate` |
 
-`at` takes `[x, y]`, an element id such as `e12`, or a visible label such as `Save`. Every step also accepts `when`, `until`, `times` and `optional`.
+`at` takes `[x, y]`, an element id such as `e12`, or a label such as `Save`. Every step also accepts `when`, `until`, `times` and `optional`.
+
+- A label also finds controls, files and list items that are scrolled out of sight. If several controls fit, nothing is pressed and the answer lists them.
+- `set_value` chooses an item of a drop-down list by its name.
+- `copy` puts `text`, `files`, a `picture` or a `region` of the screen on the clipboard. `look` can save the image with `save_as`.
 
 Steps stay in the window the agent looked at, opened or activated. If that window closes, the next step stops instead of landing in another app.
 
@@ -98,6 +102,7 @@ Returns the moments when the picture changed and the windows that opened or clos
 ## Limits
 
 - UAC prompts, the lock screen and copy-protected content cannot be captured or controlled.
+- A window that blocks screenshots is missing from the picture, but its elements can still be read and used.
 - You and the agent share one mouse pointer.
-- While an app waits for the network or for another program, `act` cannot tell that it has not finished; it only reports how little of the picture changed.
+- When an app waits for the network and shows no sign of it, `act` cannot tell that it has not finished; it only reports how little of the picture changed.
 - `ocr` reads only the languages installed in Windows.

@@ -75,6 +75,12 @@ pub struct RunningProcess {
     pub program_name: String,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ConsoleFamily {
+    pub shells: Vec<RunningProcess>,
+    pub commands: Vec<RunningProcess>,
+}
+
 #[derive(Clone, Debug)]
 pub struct WorkReading {
     pub taken_at: Instant,
@@ -128,6 +134,8 @@ pub struct WindowInfo {
     pub state: WindowState,
     pub is_active: bool,
     pub is_not_responding: bool,
+    pub is_on_another_desktop: bool,
+    pub keeps_out_of_pictures: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

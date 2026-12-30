@@ -46,6 +46,12 @@ impl<'session> FrontWindow<'session> {
     }
 
     pub fn press_in(&mut self, pressed: WindowId) {
+        let is_panel_beside_front =
+            WindowFinder::active_id() != Some(pressed) && WindowFinder::is_system_panel(pressed);
+        if is_panel_beside_front {
+            self.work_in_whatever_comes();
+            return;
+        }
         if !WindowFinder::is_popup(pressed) {
             self.work_in(pressed);
             return;

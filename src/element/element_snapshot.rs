@@ -9,7 +9,8 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::core::BSTR;
 
-use super::constants::{FIRST_CONTROL_TYPE_ID, ROLE_NAMES, UNKNOWN_ROLE};
+use super::constants::UNKNOWN_ROLE;
+use super::helpers::role_name;
 use super::models::{CheckState, ElementId, ElementInfo};
 use crate::geometry::Area;
 use crate::text::with_joined_marks;
@@ -21,26 +22,17 @@ impl ElementSnapshot {
 
     pub fn describe(element: &IUIAutomationElement) -> ElementInfo {
         unsafe {
-            let role_index = element
-                .CachedControlType()
-                .map_or(-1, |control_type| control_type.0 - FIRST_CONTROL_TYPE_ID);
             let is_password = element.CachedIsPassword().is_ok_and(|flag| flag.as_bool());
             ElementInfo {
                 id: ElementId(0),
                 depth: 0,
-                role: usize::try_from(role_index)
-                    .ok()
-                    .and_then(|index| ROLE_NAMES.get(index))
-                    .copied()
-                    .unwrap_or(UNKNOWN_ROLE),
+                role: element.CachedControlType().map_or(UNKNOWN_ROLE, role_name),
                 name: element
                     .CachedName()
                     .map(|name| with_joined_marks(name.display().to_string()))
                     .unwrap_or_default(),
-                value: (!is_password)
-                    .then(|| Self::property::<BSTR>(element, UIA_ValueValuePropertyId))
-                    .flatten()
-                    .map(|value| Self::shorten(&with_joined_marks(value.display().to_string())))
+                value: Self::whole_value(element)
+                    .map(|value| Self::shorten(&value))
                     .filter(|value| !value.is_empty()),
                 automation_id: element
                     .CachedAutomationId()
@@ -48,7 +40,7 @@ impl ElementSnapshot {
                     .unwrap_or_default(),
                 area: Self::area(element),
                 is_enabled: element.CachedIsEnabled().is_ok_and(|flag| flag.as_bool()),
-                is_offscreen: element.CachedIsOffscreen().is_ok_and(|flag| flag.as_bool()),
+                is_offscreen: Self::is_offscreen(element),
                 is_focused: element
                     .CachedHasKeyboardFocus()
                     .is_ok_and(|flag| flag.as_bool()),
@@ -63,6 +55,18 @@ impl ElementSnapshot {
                 is_selected: Self::property::<bool>(element, UIA_SelectionItemIsSelectedPropertyId),
             }
         }
+    }
+
+    pub fn is_offscreen(element: &IUIAutomationElement) -> bool {
+        unsafe { element.CachedIsOffscreen() }.is_ok_and(|flag| flag.as_bool())
+    }
+
+    pub fn whole_value(element: &IUIAutomationElement) -> Option<String> {
+        let is_password = unsafe { element.CachedIsPassword() }.is_ok_and(|flag| flag.as_bool());
+        (!is_password)
+            .then(|| Self::property::<BSTR>(element, UIA_ValueValuePropertyId))
+            .flatten()
+            .map(|value| with_joined_marks(value.display().to_string()))
     }
 
     pub fn area(element: &IUIAutomationElement) -> Area {

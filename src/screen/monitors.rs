@@ -51,6 +51,22 @@ impl Monitors {
         }
     }
 
+    pub fn part_shown_when_maximized(window: HWND, area: Area) -> Area {
+        let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+        Self::info(monitor)
+            .and_then(|info| {
+                let whole_monitor = Area::from(info.rcMonitor);
+                let is_full_screen = area.enclosing(whole_monitor) == area;
+                let room = if is_full_screen {
+                    whole_monitor
+                } else {
+                    Area::from(info.rcWork)
+                };
+                area.intersection(room)
+            })
+            .unwrap_or(area)
+    }
+
     pub fn scale_percent_at(point: Point) -> u32 {
         Self::scale_percent(unsafe { MonitorFromPoint(point.into(), MONITOR_DEFAULTTONEAREST) })
     }
@@ -72,18 +88,22 @@ impl Monitors {
     }
 
     fn describe(handle: HMONITOR) -> Option<Monitor> {
+        Self::info(handle).map(|info| Monitor {
+            index: 0,
+            area: info.rcMonitor.into(),
+            scale_percent: Self::scale_percent(handle),
+            is_primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+        })
+    }
+
+    fn info(handle: HMONITOR) -> Option<MONITORINFO> {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         unsafe { GetMonitorInfoW(handle, &mut info) }
             .as_bool()
-            .then(|| Monitor {
-                index: 0,
-                area: info.rcMonitor.into(),
-                scale_percent: Self::scale_percent(handle),
-                is_primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
-            })
+            .then_some(info)
     }
 
     fn scale_percent(handle: HMONITOR) -> u32 {

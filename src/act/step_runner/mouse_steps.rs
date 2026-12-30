@@ -29,7 +29,7 @@ impl StepRunner<'_> {
     }
 
     pub(super) fn click(&mut self, step: &Step) -> Result<()> {
-        let _reserved = self.go_to(step.at.as_ref())?;
+        let _reserved = self.go_to_press(step.at.as_ref())?;
         self.work_in_window_under_pointer();
         let (button, count, pacer) = (
             step.button.unwrap_or_default(),
@@ -44,7 +44,7 @@ impl StepRunner<'_> {
     }
 
     pub(super) fn hold_button(&mut self, step: &Step) -> Result<()> {
-        let _reserved = self.go_to(step.at.as_ref())?;
+        let _reserved = self.go_to_press(step.at.as_ref())?;
         self.work_in_window_under_pointer();
         self.desktop
             .input
@@ -61,10 +61,10 @@ impl StepRunner<'_> {
     pub(super) fn drag(&mut self, step: &Step) -> Result<()> {
         let path = if let Some(corners) = &step.path {
             ensure!(corners.len() > 1, "a drag needs at least two points");
-            self.reach(&Target::Point(corners[0]))?;
+            self.reach_to_press(&Target::Point(corners[0]))?;
             self.points(corners)?
         } else {
-            let start = self.reach(Self::required(step.at.as_ref(), "at")?)?;
+            let start = self.reach_to_press(Self::required(step.at.as_ref(), "at")?)?;
             let end = self.uncovered_spot(Self::required(step.to.as_ref(), "to")?)?;
             vec![start, end.point]
         };

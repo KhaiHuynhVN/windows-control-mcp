@@ -32,6 +32,7 @@ impl ActSession {
         let pacer = Pacer::new(is_cancelled);
         pacer.checkpoint()?;
         desktop.restless_apps.forget_those_that_rested();
+        desktop.commands.begin_act();
         desktop
             .input
             .move_like_human(request.human_mouse.unwrap_or_default());
@@ -64,6 +65,9 @@ impl ActSession {
         let window_in_use = window_carried_over
             .or_else(|| desktop.views.window_in_use(requested_view))
             .or_else(|| active_before.filter(|_| requested_view.is_some()));
+        if let Some(window) = window_in_use {
+            desktop.restless_places.forget_if_it_rests_in(window);
+        }
         let focus = Focus {
             view: requested_view,
             window: window_carried_over.map(WindowFinder::app_window),

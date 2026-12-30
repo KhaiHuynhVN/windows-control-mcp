@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use anyhow::Result;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,16 @@ impl Frame {
         &self.pixels[index * bytes_per_row..(index + 1) * bytes_per_row]
     }
 
+    pub fn has_transparency(&self) -> bool {
+        let transparencies = || {
+            self.pixels
+                .iter()
+                .skip(Self::BYTES_PER_PIXEL - 1)
+                .step_by(Self::BYTES_PER_PIXEL)
+        };
+        transparencies().any(|&alpha| alpha != 0) && transparencies().any(|&alpha| alpha != u8::MAX)
+    }
+
     pub fn crop(&self, wanted: Area) -> Option<Self> {
         let kept = self.area.intersection(wanted)?;
         let first_row = (kept.top - self.area.top) as usize;
@@ -59,12 +70,29 @@ pub struct FrameChange {
 impl FrameChange {
     const BLINKING_CARET_PIXELS: u64 = 160;
     const NOTICEABLE_FRACTION_DIVISOR: u64 = 10_000;
+    const PIXELS_OF_LARGEST_LOADING_SIGN: u64 = 10_000;
 
     pub fn is_noticeable_in(&self, watched: Area) -> bool {
         let ignored_pixels = Self::BLINKING_CARET_PIXELS
             .max(watched.pixel_count() / Self::NOTICEABLE_FRACTION_DIVISOR);
         self.changed_pixels > ignored_pixels
     }
+
+    pub fn is_small_place(area: Area) -> bool {
+        area.pixel_count() <= Self::PIXELS_OF_LARGEST_LOADING_SIGN
+    }
+
+    pub fn redraws_picture_of(&self, watched: Area) -> bool {
+        self.is_noticeable_in(watched) && !self.area.is_some_and(Self::is_small_place)
+    }
+}
+
+pub trait WatchedApp {
+    fn capture(&mut self) -> Result<Frame>;
+    fn is_frozen(&mut self) -> bool;
+    fn is_working(&mut self) -> bool;
+    fn is_running_command(&mut self) -> bool;
+    fn place_that_never_rests(&self) -> Option<Area>;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +108,7 @@ pub enum Stability {
     Stable,
     StillWorking,
     StillChanging,
+    StillLoading { sign: Area },
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

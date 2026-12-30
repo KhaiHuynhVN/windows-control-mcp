@@ -29,7 +29,7 @@ impl ScreenCapturer {
             );
             ReleaseDC(None, desktop);
             copied.context(
-                "Windows refused the screen capture; the lock screen or a UAC prompt may be showing",
+                "Windows refused the screen capture; the lock screen or a UAC prompt may be showing, which only the user can deal with. include=[\"elements\"] and [\"content\"] may still read a window",
             )?;
         }
         Ok(Frame {

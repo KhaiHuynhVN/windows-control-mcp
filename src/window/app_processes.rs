@@ -50,7 +50,7 @@ impl AppProcesses {
             .collect()
     }
 
-    fn running() -> Vec<RunningProcess> {
+    pub fn running() -> Vec<RunningProcess> {
         let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
             return Vec::new();
         };
