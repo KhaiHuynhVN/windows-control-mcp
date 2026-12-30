@@ -537,7 +537,7 @@ impl InputDriver {
         }
     }
 
-    const fn mouse_input(flags: MOUSE_EVENT_FLAGS, motion: Point, extra: i32) -> INPUT {
+    fn mouse_input(flags: MOUSE_EVENT_FLAGS, motion: Point, extra: i32) -> INPUT {
         INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
@@ -547,7 +547,7 @@ impl InputDriver {
                     mouseData: extra as u32,
                     dwFlags: flags,
                     time: 0,
-                    dwExtraInfo: UserGuard::AGENT_INPUT_MARK,
+                    dwExtraInfo: UserGuard::sign_for_this_process(UserGuard::AGENT_INPUT_MARK),
                 },
             },
         }
@@ -572,13 +572,13 @@ impl InputDriver {
                     wScan: unsafe { MapVirtualKeyW(u32::from(key.0), MAPVK_VK_TO_VSC) } as u16,
                     dwFlags: direction | reach,
                     time: 0,
-                    dwExtraInfo: mark,
+                    dwExtraInfo: UserGuard::sign_for_this_process(mark),
                 },
             },
         }
     }
 
-    const fn unicode_input(unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    fn unicode_input(unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
@@ -587,7 +587,7 @@ impl InputDriver {
                     wScan: unit,
                     dwFlags: flags,
                     time: 0,
-                    dwExtraInfo: UserGuard::AGENT_INPUT_MARK,
+                    dwExtraInfo: UserGuard::sign_for_this_process(UserGuard::AGENT_INPUT_MARK),
                 },
             },
         }

@@ -91,6 +91,7 @@ impl Monitors {
         Self::info(handle).map(|info| Monitor {
             index: 0,
             area: info.rcMonitor.into(),
+            work_area: info.rcWork.into(),
             scale_percent: Self::scale_percent(handle),
             is_primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
         })

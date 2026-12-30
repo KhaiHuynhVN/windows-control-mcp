@@ -6,13 +6,16 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
-use tokio::task;
+use tokio::task::{self, JoinError};
 
-use super::constants::{ACT_DESCRIPTION, INSTRUCTIONS, LOOK_DESCRIPTION, WATCH_DESCRIPTION};
+use super::constants::{
+    ACT_DESCRIPTION, INSTRUCTIONS, LOOK_DESCRIPTION, SHOW_TEXT_DESCRIPTION, WATCH_DESCRIPTION,
+};
 use super::dispatcher::Dispatcher;
 use crate::act::ActRequest;
 use crate::call::Call;
 use crate::look::LookRequest;
+use crate::prompter::{ShowTextRequest, TextPresenter};
 use crate::report::{Report, ReportPart};
 use crate::watch::WatchRequest;
 
@@ -66,6 +69,15 @@ impl DesktopServer {
         Ok(self.handle(Call::Watch(request), context).await)
     }
 
+    #[tool(description = SHOW_TEXT_DESCRIPTION, annotations(title = "Show text on the screen", read_only_hint = false))]
+    async fn show_text(
+        &self,
+        Parameters(request): Parameters<ShowTextRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let outcome = task::spawn_blocking(move || TextPresenter::present(&request)).await;
+        Ok(self.answer(outcome))
+    }
+
     async fn handle(&self, call: Call, context: RequestContext<RoleServer>) -> CallToolResult {
         let dispatcher = Arc::clone(&self.dispatcher);
         let cancellation = context.ct;
@@ -73,6 +85,10 @@ impl DesktopServer {
             Self::lock(&dispatcher).handle(&call, move || cancellation.is_cancelled())
         })
         .await;
+        self.answer(outcome)
+    }
+
+    fn answer(&self, outcome: Result<Result<Report>, JoinError>) -> CallToolResult {
         match outcome {
             Ok(Ok(report)) => CallToolResult::success(Self::content(report)),
             Ok(Err(error)) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),

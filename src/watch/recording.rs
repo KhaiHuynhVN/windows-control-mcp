@@ -60,6 +60,14 @@ impl Recording {
             .take_timeline()
     }
 
+    pub fn has_unread_change_at_rest_for(&self, rest: Duration) -> bool {
+        self.recorder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .time_since_last_unread_change()
+            .is_some_and(|time| time >= rest)
+    }
+
     pub fn has_ended_unread(&self) -> bool {
         self.is_stopped.load(Ordering::Relaxed)
     }

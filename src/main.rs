@@ -9,6 +9,7 @@ mod input;
 mod look;
 mod ocr;
 mod pointer;
+mod prompter;
 mod report;
 mod screen;
 mod server;

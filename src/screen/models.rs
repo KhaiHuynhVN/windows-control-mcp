@@ -10,6 +10,7 @@ use crate::geometry::{Area, Point};
 pub struct Monitor {
     pub index: usize,
     pub area: Area,
+    pub work_area: Area,
     pub scale_percent: u32,
     pub is_primary: bool,
 }

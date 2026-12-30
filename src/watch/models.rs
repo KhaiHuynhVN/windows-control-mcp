@@ -33,7 +33,9 @@ pub struct WatchRequest {
     #[schemars(description = "The view region was read from, default the latest.")]
     pub view: Option<String>,
 
-    #[schemars(description = "now: how long to watch, 0.2 to 60, default 3.")]
+    #[schemars(
+        description = "now: how long to watch, 0.2 to 60, default 3. read: longest wait, 0 to 60, until something has changed since the last read and stands still again, default 0."
+    )]
     pub seconds: Option<f64>,
 
     #[schemars(description = "now: stop early once this holds.")]

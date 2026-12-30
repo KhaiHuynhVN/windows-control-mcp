@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
@@ -49,6 +49,13 @@ impl MomentRecorder {
 
     pub fn take_timeline(&mut self) -> Timeline {
         std::mem::take(&mut self.timeline)
+    }
+
+    pub fn time_since_last_unread_change(&self) -> Option<Duration> {
+        self.timeline
+            .moments
+            .last()
+            .map(|moment| self.started_at.elapsed().saturating_sub(moment.at))
     }
 
     fn thin_out_beyond_capacity(&mut self) {

@@ -17,6 +17,7 @@ pub struct Watcher;
 
 impl Watcher {
     const TICK_INTERVAL: Duration = Duration::from_millis(100);
+    const REST_AFTER_CHANGE: Duration = Duration::from_millis(600);
     const DEFAULT_SECONDS: f64 = 3.0;
     const SHORTEST_SECONDS: f64 = 0.2;
     const LONGEST_SECONDS: f64 = 60.0;
@@ -49,6 +50,15 @@ impl Watcher {
                     .recording
                     .as_ref()
                     .context("nothing is being recorded; call watch with mode=start first")?;
+                let longest_wait = request
+                    .seconds
+                    .unwrap_or_default()
+                    .clamp(0.0, Self::LONGEST_SECONDS);
+                Self::wait_for_change_at_rest(
+                    recording,
+                    Duration::from_secs_f64(longest_wait),
+                    is_cancelled,
+                )?;
                 let has_ended = recording.has_ended_unread();
                 let (scene, timeline) = (recording.scene.clone(), recording.read());
                 let mut report = Self::tell(desktop, scene, timeline, frame_count);
@@ -72,6 +82,22 @@ impl Watcher {
                 Ok(report)
             }
         }
+    }
+
+    fn wait_for_change_at_rest(
+        recording: &Recording,
+        longest_wait: Duration,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<()> {
+        let started_at = Instant::now();
+        while started_at.elapsed() < longest_wait
+            && !recording.has_ended_unread()
+            && !recording.has_unread_change_at_rest_for(Self::REST_AFTER_CHANGE)
+        {
+            ensure!(!is_cancelled(), "the client cancelled this call");
+            thread::sleep(Self::TICK_INTERVAL);
+        }
+        Ok(())
     }
 
     fn watch_now(

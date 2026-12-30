@@ -1,3 +1,4 @@
+use std::process;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::thread;
@@ -48,6 +49,12 @@ impl UserGuard {
     pub const AGENT_INPUT_MARK: usize = 0x5743_4D43;
     pub const AGENT_KEY_FOR_APP_ONLY_MARK: usize = 0x5743_4D44;
     pub const AGENT_KEY_FOR_OTHER_HOOKS_ONLY_MARK: usize = 0x5743_4D45;
+    const AGENT_MARKS: [usize; 3] = [
+        Self::AGENT_INPUT_MARK,
+        Self::AGENT_KEY_FOR_APP_ONLY_MARK,
+        Self::AGENT_KEY_FOR_OTHER_HOOKS_ONLY_MARK,
+    ];
+    const BITS_OF_MARK: u32 = 32;
     const IDLE_AFTER_MOUSE_MS: u64 = 500;
     const IDLE_AFTER_KEYS_MS: u64 = 1000;
     const JITTER_PIXELS: i32 = 5;
@@ -73,6 +80,10 @@ impl UserGuard {
     pub fn listen_for_hotkey() -> Result<HookThread> {
         BlockSwitch::prepare()?;
         HookThread::start(&HOTKEY_HOOK)
+    }
+
+    pub fn sign_for_this_process(mark: usize) -> usize {
+        mark | (process::id() as usize) << Self::BITS_OF_MARK
     }
 
     pub fn begin_act() -> Result<ActWatch> {
@@ -250,9 +261,8 @@ impl UserGuard {
     unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, details: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32 {
             let event = unsafe { &*(details.0 as *const MSLLHOOKSTRUCT) };
-            if event.dwExtraInfo != Self::AGENT_INPUT_MARK
-                && Self::must_hold_back_mouse(event, message.0 as u32)
-            {
+            let is_from_any_agent = Self::agent_mark_in(event.dwExtraInfo).is_some();
+            if !is_from_any_agent && Self::must_hold_back_mouse(event, message.0 as u32) {
                 return LRESULT(1);
             }
         }
@@ -262,13 +272,19 @@ impl UserGuard {
     unsafe extern "system" fn on_keyboard(code: i32, message: WPARAM, details: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32 {
             let event = unsafe { &*(details.0 as *const KBDLLHOOKSTRUCT) };
-            if event.dwExtraInfo == Self::AGENT_KEY_FOR_OTHER_HOOKS_ONLY_MARK {
+            let mark = Self::agent_mark_in(event.dwExtraInfo);
+            let is_from_agent_of_another_process =
+                mark.is_some_and(|mark| event.dwExtraInfo != Self::sign_for_this_process(mark));
+            if is_from_agent_of_another_process {
+                return unsafe { CallNextHookEx(None, code, message, details) };
+            }
+            if mark == Some(Self::AGENT_KEY_FOR_OTHER_HOOKS_ONLY_MARK) {
                 unsafe { CallNextHookEx(None, code, message, details) };
                 return LRESULT(1);
             }
             let is_press = matches!(message.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-            let is_for_app_only = event.dwExtraInfo == Self::AGENT_KEY_FOR_APP_ONLY_MARK;
-            let is_from_agent = is_for_app_only || event.dwExtraInfo == Self::AGENT_INPUT_MARK;
+            let is_for_app_only = mark == Some(Self::AGENT_KEY_FOR_APP_ONLY_MARK);
+            let is_from_agent = mark.is_some();
             let may_land_elsewhere = is_from_agent && is_press && !is_for_app_only;
             let must_hold_back = if is_from_agent {
                 may_land_elsewhere && Self::must_hold_back_agent_key()
@@ -296,6 +312,12 @@ impl UserGuard {
             }
         }
         unsafe { CallNextHookEx(None, code, message, details) }
+    }
+
+    fn agent_mark_in(signature: usize) -> Option<usize> {
+        Self::AGENT_MARKS
+            .into_iter()
+            .find(|&mark| signature & u32::MAX as usize == mark)
     }
 
     fn types_a_character(key: VIRTUAL_KEY) -> bool {

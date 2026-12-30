@@ -99,10 +99,34 @@ Set `human_mouse` to `true` and the mouse moves beautifully as it travels.
 
 Returns the moments when the picture changed and the windows that opened or closed. `mode` is `now` (default), or `start`, `read` and `stop` to record in the background.
 
+`read` with `seconds` waits until something has changed since the last read and stands still again. If nothing changed, it returns no image.
+
+### `show_text`
+
+Shows text in a panel on top of every window, like a teleprompter. Clicks go through it, and Windows leaves it out of screenshots, recordings and screen sharing.
+
+| Parameter | Value |
+|---|---|
+| `text` | replaces the text that is there; leave it out to take the text away |
+| `place` | `top` (default), `center`, `bottom`, `left`, `right`, `top_left`, `top_right`, `bottom_left`, `bottom_right` |
+| `monitor` | number of the monitor, default the main one |
+| `width_percent`, `height_percent` | the most room the panel may take, default 50 and 35 |
+| `font_size`, `opacity` | default 26 and 0.85 |
+| `words_per_minute` | speed of a text that is too long for the panel and scrolls, default 180 |
+
+The text disappears when the server stops.
+
+To have the agent answer whatever comes up in one place:
+
+1. `{ "mode": "start", "region": [x, y, width, height] }` with `watch`, once.
+2. `{ "mode": "read", "seconds": 60, "frames": 1 }` with `watch`, again and again.
+3. `{ "text": "..." }` with `show_text`, whenever there is something to answer.
+
 ## Limits
 
 - UAC prompts, the lock screen and copy-protected content cannot be captured or controlled.
 - A window that blocks screenshots is missing from the picture, but its elements can still be read and used.
+- A camera pointed at the screen still sees the text of `show_text`.
 - You and the agent share one mouse pointer.
 - When an app waits for the network and shows no sign of it, `act` cannot tell that it has not finished; it only reports how little of the picture changed.
 - `ocr` reads only the languages installed in Windows.
