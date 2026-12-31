@@ -1,4 +1,7 @@
 mod font;
+mod hide_switch;
+mod hotkeys;
+mod letter_edge;
 mod models;
 mod prompter_window;
 mod sheet_maker;

@@ -32,12 +32,14 @@ use super::helpers::{all_of, answer_within, most_prominent, snapshot_request};
 use super::long_list_searcher::LongListSearcher;
 use super::models::{
     Closeness, Effort, ElementInfo, ElementListing, ElementQuery, FoundElement, LabelFit,
-    LabelMatch, MainText, Sight, TextHolder, UiElement,
+    LabelMatch, MainText, Passage, Sight, TextHolder, UiElement,
 };
 use super::mta_shared::MtaShared;
+use super::passage_reader::PassageReader;
 use super::spot_inspector::SpotInspector;
 use super::table_reader::TableReader;
 use super::tree_reader::TreeReader;
+use crate::geometry::Point;
 use crate::screen::Monitors;
 use crate::text::{comparable, contains_words, spellings, with_joined_marks};
 use crate::window::{ChildWindows, WindowClipper, WindowFinder, WindowId};
@@ -47,6 +49,7 @@ pub struct ElementReader {
     element_request: MtaShared<IUIAutomationCacheRequest>,
     trees: TreeReader,
     spots: SpotInspector,
+    passages: PassageReader,
     long_lists: LongListSearcher,
     choices: ChoiceFinder,
     tables: TableReader,
@@ -103,10 +106,12 @@ impl ElementReader {
             }
         }
         let automation = MtaShared::new(automation);
+        let spots = SpotInspector::new(automation.clone())?;
         Ok(Self {
             element_request: MtaShared::new(snapshot_request(&automation, TreeScope_Element)?),
             trees: TreeReader::new(automation.clone())?,
-            spots: SpotInspector::new(automation.clone())?,
+            passages: PassageReader::new(spots.clone()),
+            spots,
             long_lists: LongListSearcher::new(automation.clone())?,
             choices: ChoiceFinder::new(automation.clone())?,
             tables: TableReader::new(automation.clone())?,
@@ -304,6 +309,10 @@ impl ElementReader {
             takes_no_text.then_some(control)
         })
         .flatten()
+    }
+
+    pub fn passage_around(&self, point: Point) -> Option<Passage> {
+        self.passages.around(point)
     }
 
     pub fn text_of(&self, element: &UiElement) -> Result<String> {

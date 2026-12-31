@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE};
 
 use super::constants::{ALT_KEYS, CONTROL_KEYS, KEYS_THAT_SWITCH_WINDOWS_WITH_ALT, WINDOWS_KEYS};
+use super::key_place::KeyPlace;
 use crate::geometry::{Point, Route};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -97,6 +98,52 @@ impl KeyChord {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyReach {
+    Everything,
+    OtherHooksOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldKey {
+    pub key: VIRTUAL_KEY,
+    pub reach: KeyReach,
+}
+
+#[derive(Clone, Debug)]
+pub struct Tap {
+    pub chord: KeyChord,
+    pub reach: KeyReach,
+}
+
+#[derive(Clone, Debug)]
+pub struct Keystrokes {
+    pub taps: Vec<Tap>,
+    pub character_sent_directly: Option<char>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PressedFinger {
+    pub key: HeldKey,
+    pub place: KeyPlace,
+    pub pressed_at: f64,
+    pub lifts_at: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum TypingDeed {
+    Press(HeldKey),
+    Release(HeldKey),
+    Send(char),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TypingMoment {
+    pub at: f64,
+    pub deed: TypingDeed,
+    pub ends_character: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hand {
     Mouse,
     Keyboard,
@@ -132,6 +179,11 @@ pub struct GuardState {
     pub last_agent_input_ms: AtomicU64,
     pub last_agent_key_ms: AtomicU64,
     pub held_back_agent_keys: AtomicUsize,
+    pub keys_agent_lets_go_soon: AtomicUsize,
+    pub is_asking_about_agents_key: AtomicBool,
+    pub has_input_method_answered: AtomicBool,
+    pub has_met_input_method: AtomicBool,
+    pub late_answers_until_ms: AtomicU64,
     pub is_escape_held_back: AtomicBool,
     pub held_back_buttons: AtomicU32,
     pub user_buttons: AtomicU32,
@@ -160,6 +212,11 @@ impl GuardState {
             last_agent_input_ms: AtomicU64::new(0),
             last_agent_key_ms: AtomicU64::new(0),
             held_back_agent_keys: AtomicUsize::new(0),
+            keys_agent_lets_go_soon: AtomicUsize::new(0),
+            is_asking_about_agents_key: AtomicBool::new(false),
+            has_input_method_answered: AtomicBool::new(false),
+            has_met_input_method: AtomicBool::new(false),
+            late_answers_until_ms: AtomicU64::new(0),
             is_escape_held_back: AtomicBool::new(false),
             held_back_buttons: AtomicU32::new(0),
             user_buttons: AtomicU32::new(0),

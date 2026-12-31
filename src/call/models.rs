@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::act::ActRequest;
 use crate::look::LookRequest;
+use crate::ring::RingToAnswer;
 use crate::watch::WatchRequest;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -12,6 +13,7 @@ pub enum Call {
         steps_done_before: usize,
     },
     Watch(WatchRequest),
+    AnswerRing(Box<RingToAnswer>),
 }
 
 impl Call {

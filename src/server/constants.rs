@@ -11,8 +11,10 @@ remote desktops have none.
 - Do not sleep blindly: act returns its image once the app has stopped working on your last step. If it \
 says that almost nothing changed since that step, the app may be waiting for something, or the step \
 missed: use wait_for, or look again.
-- To answer on the screen whatever comes up in one place, call watch with mode=start and its region once, \
-then repeat: watch with mode=read, seconds=60 and frames=1, and show_text when there is something to answer.
+- To answer the user on the screen whenever they need it, call watch with mode=ring. It waits until they \
+hold Ctrl or Alt and left-click 3 times quickly, then returns what they point at: in one message, first \
+answer with show_text, then call watch with mode=ring again. Go on like this until they tell you to stop, \
+then use mode=ring_off.
 - For an app that runs as administrator, act asks for administrator rights through the UAC prompt of \
 Windows, which only the user can accept.
 - The user is in charge. Esc cancels a running act: stop and ask them how to go on. While they use the \
@@ -50,10 +52,18 @@ pub const WATCH_DESCRIPTION: &str = "\
 See what happens over time: loading, animation, video, progress, dialogs that pop up. Returns the \
 moments when the picture changed, with their times, and the windows that opened or closed.
 mode=start keeps recording in the background, so a later mode=read tells what happened while you were \
-thinking or acting. With seconds, mode=read waits for the next change and returns no image if none came.";
+thinking or acting. With seconds, mode=read waits for the next change and returns no image if none came.
+mode=ring waits, for hours if need be, until the user rings for you: they hold Ctrl or Alt and left-click 3 \
+times quickly on what they want answered. It returns their whole monitor as it was at that moment, where \
+they clicked and the text there. The screen tells them that you are looking until your show_text comes. A \
+ring while you are busy waits for your next mode=ring. If this call goes on in the background, end your \
+turn, the ring wakes you: answer from the text when it is enough, open the image only when it is not.";
 
 pub const SHOW_TEXT_DESCRIPTION: &str = "\
 Show text to the user in a panel on top of every window, like a teleprompter: answers, notes, a script to \
 read aloud. Each call replaces the text of the last one, a call without text takes it away.
-Clicks go through the panel. Windows leaves it out of screenshots and recordings, so look does not show it \
-either.";
+A text that is too long for its area gets pages and waits: the user turns them with Ctrl+Alt+] and \
+Ctrl+Alt+[. Only with words_per_minute, for a script, it scrolls by itself.
+The screen shows through the panel and clicks go through it. Windows leaves it out of screenshots and \
+recordings, so look does not show it either. The user hides it, and brings it back, with Ctrl+Alt+`; until \
+they bring it back or ring for you, new texts stay hidden too.";

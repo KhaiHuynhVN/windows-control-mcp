@@ -1,7 +1,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 use super::models::{Moment, Timeline, WatchMode, WatchRequest};
 use super::moment_recorder::MomentRecorder;
@@ -70,6 +70,9 @@ impl Watcher {
                     ));
                 }
                 Ok(report)
+            }
+            WatchMode::Ring | WatchMode::RingOff => {
+                bail!("only the server itself can listen for the user's ring")
             }
             WatchMode::Stop => {
                 let was_recording = desktop.recording.take().is_some();

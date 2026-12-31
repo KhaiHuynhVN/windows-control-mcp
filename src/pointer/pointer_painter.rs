@@ -10,14 +10,13 @@ use windows::Win32::Graphics::Gdi::{
 use windows::core::w;
 
 use super::helpers::{center_of_pixel, distance_between, distance_to_pill, rounded_outward};
-use super::models::{CursorImage, CursorPixel, PointerPicture};
+use super::models::{CursorImage, PointerPicture};
 use crate::geometry::{Area, Point};
 use crate::screen::{BitmapCanvas, Frame};
 
 pub struct PointerPainter<'image> {
     cursor: Option<&'image CursorImage>,
     outline: Vec<Point>,
-    has_bright_part: bool,
     label: [f64; 4],
     scale: f64,
 }
@@ -28,11 +27,11 @@ impl<'image> PointerPainter<'image> {
     const LABEL_OFFSET: f64 = 20.0;
     const LABEL_OFFSET_PER_CURSOR_WIDTH: f64 = 0.625;
     const TEXT_HEIGHT: f64 = 12.5;
+    const ORANGE_BORDER: f64 = 4.5;
     const WHITE_BORDER: f64 = 1.5;
     const SHADOW: f64 = 5.0;
     const SHADOW_STRENGTH: f64 = 0.3;
     const ORANGE: [f64; 3] = [242.0, 107.0, 33.0];
-    const DARK_ORANGE: [f64; 3] = [150.0, 58.0, 10.0];
     const WHITE: f64 = 255.0;
     const INSIDE: f64 = -1.0;
 
@@ -74,15 +73,13 @@ impl<'image> PointerPainter<'image> {
         Self {
             cursor,
             outline: cursor.map(CursorImage::outline).unwrap_or_default(),
-            has_bright_part: cursor
-                .is_some_and(|cursor| cursor.pixels.iter().any(|pixel| pixel.is_bright())),
             label: [offset, offset, label_width, label_height],
             scale,
         }
     }
 
     fn margin(&self) -> i32 {
-        ((Self::WHITE_BORDER + Self::SHADOW) * self.scale).ceil() as i32
+        ((Self::ORANGE_BORDER + Self::WHITE_BORDER + Self::SHADOW) * self.scale).ceil() as i32
     }
 
     fn area_to_paint(&self) -> Area {
@@ -95,33 +92,18 @@ impl<'image> PointerPainter<'image> {
     fn color_at(&self, point: Point) -> [u8; 4] {
         let coverage = |distance: f64| (0.5 - distance).clamp(0.0, 1.0);
         let to_label = distance_to_pill(center_of_pixel(point), self.label);
-        let beyond_border =
-            to_label.min(self.distance_to_cursor(point)) - Self::WHITE_BORDER * self.scale;
+        let to_orange_border = self.distance_to_cursor(point) - Self::ORANGE_BORDER * self.scale;
+        let beyond_orange = to_label.min(to_orange_border);
+        let beyond_border = beyond_orange - Self::WHITE_BORDER * self.scale;
         let solid = coverage(beyond_border);
         let fade = (1.0 - beyond_border / (Self::SHADOW * self.scale)).clamp(0.0, 1.0);
         let shadow = (1.0 - solid) * Self::SHADOW_STRENGTH * fade * fade;
-        let label_share = coverage(to_label);
-        let cursor_pixel = self.cursor.and_then(|cursor| cursor.pixel_at(point));
-        let cursor_share = cursor_pixel.map_or(0.0, |pixel| pixel.opacity);
-        let cursor_color = cursor_pixel.map_or(Self::ORANGE, |pixel| self.orange_shade(pixel));
+        let orange_share = coverage(beyond_orange);
         let [red, green, blue]: [u8; 3] = array::from_fn(|channel| {
-            let below_cursor = Self::WHITE + (Self::ORANGE[channel] - Self::WHITE) * label_share;
-            let color = below_cursor + (cursor_color[channel] - below_cursor) * cursor_share;
+            let color = Self::WHITE + (Self::ORANGE[channel] - Self::WHITE) * orange_share;
             (color * solid).round() as u8
         });
         [blue, green, red, ((solid + shadow) * 255.0).round() as u8]
-    }
-
-    fn orange_shade(&self, pixel: CursorPixel) -> [f64; 3] {
-        let share = if self.has_bright_part {
-            pixel.brightness
-        } else {
-            1.0
-        };
-        array::from_fn(|channel| {
-            let (dark, bright) = (Self::DARK_ORANGE[channel], Self::ORANGE[channel]);
-            dark + (bright - dark) * share
-        })
     }
 
     fn distance_to_cursor(&self, point: Point) -> f64 {

@@ -36,6 +36,9 @@ impl ActSession {
         desktop
             .input
             .move_like_human(request.human_mouse.unwrap_or_default());
+        desktop
+            .input
+            .type_like_human(request.human_keyboard.unwrap_or_default());
 
         let requested_view = request.view.as_deref();
         let starting_view = desktop.views.find(requested_view).cloned();

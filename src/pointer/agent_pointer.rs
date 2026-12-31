@@ -4,31 +4,24 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateRectRgn, DeleteObject, EndPaint, InvalidateRect, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, EndPaint, InvalidateRect, PAINTSTRUCT, SRCCOPY,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_TOPMOST, KillTimer,
-    LWA_ALPHA, MSG, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    DispatchMessageW, GetMessageW, HWND_TOPMOST, KillTimer, MSG, PostMessageW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetTimer, SetWindowPos, ShowWindow, WM_APP, WM_PAINT,
+    WM_TIMER,
 };
 use windows::core::{PCWSTR, w};
 
 use super::cursor_image_reader::CursorImageReader;
 use super::models::{PointerLook, PointerPicture};
 use super::pointer_painter::PointerPainter;
-use super::system_cursor::SystemCursor;
 use crate::geometry::Point;
 use crate::input::InputDriver;
+use crate::overlay::OverlayWindow;
 use crate::screen::{CursorReader, Monitors};
-use crate::window::{WindowBand, WindowFinder};
 
 static WINDOW_ADDRESS: OnceLock<Option<usize>> = OnceLock::new();
 static IS_WANTED: AtomicBool = AtomicBool::new(false);
@@ -37,31 +30,44 @@ pub struct AgentPointer {
     window: HWND,
     look: Option<PointerLook>,
     picture: Option<PointerPicture>,
+    is_visible: bool,
     hide_at: Option<Instant>,
-    system_cursor: SystemCursor,
+    cursor_place: Point,
+    led_at: Option<Instant>,
+    taken_by_user_at: Option<Instant>,
 }
 
 impl AgentPointer {
     const CLASS: PCWSTR = w!("windows-control-mcp-pointer");
     const SHOW: u32 = WM_APP + 1;
     const HIDE: u32 = WM_APP + 2;
+    const LEAD: u32 = WM_APP + 3;
     const TIMER: usize = 1;
     const FOLLOW_INTERVAL_MS: u32 = 15;
     const LINGER: Duration = Duration::from_millis(400);
+    const LEAD_LASTS: Duration = Duration::from_millis(60);
+    const REST_THAT_RETURNS_CURSOR: Duration = Duration::from_millis(150);
+    const JITTER_PIXELS: i32 = 3;
 
     pub fn show() {
         if !IS_WANTED.swap(true, Ordering::SeqCst) {
-            Self::tell(Self::SHOW);
+            Self::tell(Self::SHOW, InputDriver::cursor());
         }
     }
 
     pub fn hide() {
         if IS_WANTED.swap(false, Ordering::SeqCst) {
-            Self::tell(Self::HIDE);
+            Self::tell(Self::HIDE, InputDriver::cursor());
         }
     }
 
-    fn tell(message: u32) {
+    pub fn lead_to(place: Point) {
+        if IS_WANTED.load(Ordering::SeqCst) {
+            Self::tell(Self::LEAD, place);
+        }
+    }
+
+    fn tell(message: u32, place: Point) {
         let window_address = WINDOW_ADDRESS.get_or_init(|| {
             let (report, outcome) = mpsc::channel();
             thread::spawn(move || Self::run(&report));
@@ -69,13 +75,20 @@ impl AgentPointer {
         });
         if let Some(address) = *window_address {
             unsafe {
-                let _ = PostMessageW(Some(HWND(address as *mut _)), message, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(HWND(address as *mut _)),
+                    message,
+                    WPARAM(place.x as usize),
+                    LPARAM(place.y as isize),
+                );
             }
         }
     }
 
     fn run(report: &mpsc::Sender<Option<usize>>) {
-        let window = match Self::create_window() {
+        let creation =
+            OverlayWindow::create(Self::CLASS).context("the agent pointer could not be created");
+        let window = match creation {
             Ok(window) => window,
             Err(error) => {
                 eprintln!("{error:#}");
@@ -87,15 +100,20 @@ impl AgentPointer {
             window,
             look: None,
             picture: None,
+            is_visible: false,
             hide_at: None,
-            system_cursor: SystemCursor::new(),
+            cursor_place: InputDriver::cursor(),
+            led_at: None,
+            taken_by_user_at: None,
         };
         let _ = report.send(Some(window.0 as usize));
         let mut message = MSG::default();
         while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
+            let place = Point::new(message.wParam.0 as i32, message.lParam.0 as i32);
             match message.message {
-                Self::SHOW => pointer.appear(),
+                Self::SHOW => pointer.appear_at(place),
                 Self::HIDE => pointer.hide_at = Some(Instant::now() + Self::LINGER),
+                Self::LEAD => pointer.go_ahead_to(place),
                 WM_PAINT if message.hwnd == window => pointer.paint(),
                 WM_TIMER => pointer.on_tick(),
                 _ => {
@@ -105,80 +123,13 @@ impl AgentPointer {
         }
     }
 
-    fn create_window() -> Result<HWND> {
-        unsafe {
-            let module = GetModuleHandleW(None).context("the program has no module handle")?;
-            RegisterClassW(&WNDCLASSW {
-                lpfnWndProc: Some(Self::on_message),
-                hInstance: module.into(),
-                lpszClassName: Self::CLASS,
-                ..Default::default()
-            });
-            let window = CreateWindowExW(
-                WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT
-                    | WS_EX_TOPMOST
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_NOACTIVATE,
-                Self::CLASS,
-                PCWSTR::null(),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                None,
-                None,
-                Some(module.into()),
-                None,
-            )
-            .context("the agent pointer could not be created")?;
-            Self::keep_out_of_captures(window)
-                .context("the agent pointer could not be kept out of captures")?;
-            Self::allow_opacity_per_pixel(window)
-                .context("the agent pointer could not be made transparent")?;
-            Ok(window)
-        }
-    }
-
-    fn keep_out_of_captures(window: HWND) -> windows::core::Result<()> {
-        unsafe {
-            SetLayeredWindowAttributes(window, COLORREF(0), u8::MAX, LWA_ALPHA)?;
-            SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE)
-        }
-    }
-
-    fn allow_opacity_per_pixel(window: HWND) -> windows::core::Result<()> {
-        unsafe {
-            let nothing_to_blur = CreateRectRgn(0, 0, -1, -1);
-            let outcome = DwmEnableBlurBehindWindow(
-                window,
-                &DWM_BLURBEHIND {
-                    dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
-                    fEnable: true.into(),
-                    hRgnBlur: nothing_to_blur,
-                    ..Default::default()
-                },
-            );
-            let _ = DeleteObject(nothing_to_blur.into());
-            outcome
-        }
-    }
-
-    unsafe extern "system" fn on_message(
-        window: HWND,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        unsafe { DefWindowProcW(window, message, wparam, lparam) }
-    }
-
-    fn appear(&mut self) {
+    fn appear_at(&mut self, place: Point) {
         self.hide_at = None;
-        self.follow_cursor();
+        self.taken_by_user_at = None;
+        self.cursor_place = place;
+        self.keep_look_up_to_date();
+        self.surround(place);
         unsafe {
-            let _ = ShowWindow(self.window, SW_SHOWNOACTIVATE);
             SetTimer(
                 Some(self.window),
                 Self::TIMER,
@@ -186,15 +137,20 @@ impl AgentPointer {
                 None,
             );
         }
-        self.keep_one_cursor_visible();
     }
 
     fn disappear(&mut self) {
-        self.system_cursor.show();
         unsafe {
             let _ = KillTimer(Some(self.window), Self::TIMER);
-            let _ = ShowWindow(self.window, SW_HIDE);
         }
+        self.set_visible(false);
+    }
+
+    fn go_ahead_to(&mut self, place: Point) {
+        self.led_at = Some(Instant::now());
+        self.taken_by_user_at = None;
+        self.cursor_place = place;
+        self.surround(place);
     }
 
     fn on_tick(&mut self) {
@@ -202,28 +158,37 @@ impl AgentPointer {
             self.disappear();
             return;
         }
-        self.follow_cursor();
-        self.keep_one_cursor_visible();
-    }
-
-    fn keep_one_cursor_visible(&mut self) {
-        let is_covered = WindowFinder::id_at(InputDriver::cursor())
-            .is_some_and(WindowBand::is_above_normal_windows);
-        if self.look.is_some() && !is_covered {
-            self.system_cursor.hide();
+        self.keep_look_up_to_date();
+        let has_happened_within = |moment: Option<Instant>, duration: Duration| {
+            moment.is_some_and(|moment| moment.elapsed() < duration)
+        };
+        if has_happened_within(self.led_at, Self::LEAD_LASTS) {
+            return;
+        }
+        let place = InputDriver::cursor();
+        if self.has_left_its_place(place) {
+            self.taken_by_user_at = Some(Instant::now());
+        }
+        self.cursor_place = place;
+        if has_happened_within(self.taken_by_user_at, Self::REST_THAT_RETURNS_CURSOR) {
+            self.set_visible(false);
         } else {
-            self.system_cursor.show();
+            self.surround(place);
         }
     }
 
-    fn follow_cursor(&mut self) {
-        let position = InputDriver::cursor();
+    fn has_left_its_place(&self, place: Point) -> bool {
+        let distance =
+            (place.x - self.cursor_place.x).abs() + (place.y - self.cursor_place.y).abs();
+        distance > Self::JITTER_PIXELS
+    }
+
+    fn keep_look_up_to_date(&mut self) {
         let wanted_look = PointerLook {
             cursor: CursorReader::shown_image(),
-            scale_percent: Monitors::scale_percent_at(position),
+            scale_percent: Monitors::scale_percent_at(self.cursor_place),
         };
         let has_new_look = self.look != Some(wanted_look) && self.change_look(wanted_look).is_ok();
-        self.move_window_around(position);
         if has_new_look {
             unsafe {
                 let _ = InvalidateRect(Some(self.window), None, false);
@@ -241,7 +206,7 @@ impl AgentPointer {
         Ok(())
     }
 
-    fn move_window_around(&self, hot_spot: Point) {
+    fn surround(&mut self, hot_spot: Point) {
         let Some(picture) = &self.picture else {
             return;
         };
@@ -257,6 +222,22 @@ impl AgentPointer {
                 SWP_NOACTIVATE,
             );
         }
+        self.set_visible(true);
+    }
+
+    fn set_visible(&mut self, is_wanted: bool) {
+        if self.is_visible == is_wanted {
+            return;
+        }
+        let command = if is_wanted {
+            SW_SHOWNOACTIVATE
+        } else {
+            SW_HIDE
+        };
+        unsafe {
+            let _ = ShowWindow(self.window, command);
+        }
+        self.is_visible = is_wanted;
     }
 
     fn paint(&self) {

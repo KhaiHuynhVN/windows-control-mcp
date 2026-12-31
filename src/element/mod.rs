@@ -11,6 +11,7 @@ mod helpers;
 mod long_list_searcher;
 mod models;
 mod mta_shared;
+mod passage_reader;
 mod spot_inspector;
 mod table_reader;
 mod tree_reader;
@@ -20,6 +21,6 @@ pub use element_reader::ElementReader;
 pub use element_registry::ElementRegistry;
 pub use models::{
     CheckState, Effort, ElementId, ElementInfo, ElementQuery, FoundElement, KnownElement, LabelFit,
-    LabelMatch, MainText, UiElement,
+    LabelMatch, MainText, Passage, UiElement,
 };
 pub use mta_shared::MtaShared;

@@ -23,7 +23,7 @@ impl HookThread {
         let thread = thread::spawn(move || Self::run(hooks, &report));
         let id = outcome
             .recv()
-            .map_err(|_| anyhow!("the thread that watches for Esc stopped"))??;
+            .map_err(|_| anyhow!("the thread that watches the mouse and keyboard stopped"))??;
         Ok(Self {
             id,
             thread: Some(thread),
@@ -53,7 +53,7 @@ impl HookThread {
             let module = GetModuleHandleW(None).context("the program has no module handle")?;
             SetWindowsHookExW(kind, callback, Some(module.into()), 0)
         }
-        .context("Windows refused to watch for Esc, so the user could not cancel")
+        .context("Windows refused to watch the mouse and keyboard")
     }
 }
 

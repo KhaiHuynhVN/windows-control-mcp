@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
-use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, FILETIME, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, FILETIME, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
@@ -10,7 +10,8 @@ use windows::Win32::Security::{
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+    WaitForSingleObject,
 };
 use windows::core::{PWSTR, Result};
 
@@ -69,6 +70,14 @@ impl ProcessInspector {
             times.ok()?;
         }
         Some(Self::as_number(started))
+    }
+
+    pub fn is_running(process_id: u32) -> bool {
+        unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, process_id) }.is_ok_and(|process| unsafe {
+            let is_running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+            let _ = CloseHandle(process);
+            is_running
+        })
     }
 
     pub fn program_path(process_id: u32) -> Option<String> {

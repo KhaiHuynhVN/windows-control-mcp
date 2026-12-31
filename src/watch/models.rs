@@ -14,13 +14,15 @@ pub enum WatchMode {
     Start,
     Read,
     Stop,
+    Ring,
+    RingOff,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchRequest {
     #[schemars(
-        description = "now (default): watch for some seconds, then return. start: keep recording in the background while you think or act. read: what changed since the last read, recording goes on. stop: end the recording."
+        description = "now (default): watch for some seconds, then return. start: keep recording in the background while you think or act. read: what changed since the last read, recording goes on. stop: end the recording. ring: wait until the user rings for you, then return what they point at. ring_off: end that, the user can no longer ring."
     )]
     pub mode: Option<WatchMode>,
 
@@ -34,7 +36,7 @@ pub struct WatchRequest {
     pub view: Option<String>,
 
     #[schemars(
-        description = "now: how long to watch, 0.2 to 60, default 3. read: longest wait, 0 to 60, until something has changed since the last read and stands still again, default 0."
+        description = "now: how long to watch, 0.2 to 60, default 3. read: longest wait, 0 to 60, until something has changed since the last read and stands still again, default 0. ring: longest wait; leave it out to wait until the user rings."
     )]
     pub seconds: Option<f64>,
 
@@ -46,7 +48,9 @@ pub struct WatchRequest {
     )]
     pub frames: Option<usize>,
 
-    #[schemars(description = "Image size: \"low\" (default), \"normal\" or \"high\".")]
+    #[schemars(
+        description = "Image size: \"low\" (default), \"normal\" or \"high\" (default for ring)."
+    )]
     pub detail: Option<Detail>,
 }
 

@@ -9,16 +9,10 @@ pub struct PointerLook {
     pub scale_percent: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct CursorPixel {
-    pub opacity: f64,
-    pub brightness: f64,
-}
-
 #[derive(Clone, Debug)]
 pub struct CursorImage {
     pub area_around_hot_spot: Area,
-    pub pixels: Vec<CursorPixel>,
+    pub solid_pixels: Vec<bool>,
 }
 
 pub struct PointerPicture {
@@ -26,29 +20,13 @@ pub struct PointerPicture {
     pub area_around_hot_spot: Area,
 }
 
-impl CursorPixel {
-    const HALF: f64 = 0.5;
-
-    pub const fn is_solid(self) -> bool {
-        self.opacity >= Self::HALF
-    }
-
-    pub const fn is_bright(self) -> bool {
-        self.is_solid() && self.brightness >= Self::HALF
-    }
-}
-
 impl CursorImage {
-    pub fn pixel_at(&self, point: Point) -> Option<CursorPixel> {
-        let area = self.area_around_hot_spot;
-        area.contains(point).then(|| {
-            let (column, row) = (point.x - area.left, point.y - area.top);
-            self.pixels[(row * area.width + column) as usize]
-        })
-    }
-
     pub fn is_solid_at(&self, point: Point) -> bool {
-        self.pixel_at(point).is_some_and(CursorPixel::is_solid)
+        let area = self.area_around_hot_spot;
+        area.contains(point) && {
+            let (column, row) = (point.x - area.left, point.y - area.top);
+            self.solid_pixels[(row * area.width + column) as usize]
+        }
     }
 
     pub fn outline(&self) -> Vec<Point> {

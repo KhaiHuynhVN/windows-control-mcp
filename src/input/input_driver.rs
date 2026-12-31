@@ -4,12 +4,11 @@ use anyhow::{Context, Result, ensure};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_ESCAPE, VK_MENU,
-    VK_RETURN, VK_TAB,
+    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_ESCAPE, VK_MENU, VK_RETURN, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SM_SWAPBUTTON, WHEEL_DELTA,
@@ -20,19 +19,26 @@ use super::chance::Chance;
 use super::constants::{EXTENDED_KEYS, KEY_WITHOUT_MEANING};
 use super::even_motion::EvenMotion;
 use super::human_motion::HumanMotion;
-use super::key_parser::KeyParser;
-use super::models::{FinishedClick, Hand, KeyChord, Motion, MouseButton};
+use super::keyboard_layout::KeyboardLayout;
+use super::models::{
+    FinishedClick, Hand, HeldKey, KeyChord, KeyReach, Motion, MouseButton, TypingDeed, TypingMoment,
+};
 use super::pacer::Pacer;
 use super::user_guard::{PointerReservation, UserGuard};
 use crate::geometry::{Point, Route};
-use crate::screen::Monitors;
+use crate::pointer::AgentPointer;
+use crate::screen::{DisplayClock, Monitors};
+use crate::window::WindowFinder;
 
 #[derive(Default)]
 pub struct InputDriver {
     pointer: Option<Point>,
     moves_like_human: bool,
+    types_like_human: bool,
     held_buttons: Vec<MouseButton>,
     held_keys: Vec<VIRTUAL_KEY>,
+    lets_go_of_keys_soon: bool,
+    keys_let_go_soon: usize,
     last_click: Option<FinishedClick>,
     buttons_used_at: Option<Instant>,
 }
@@ -47,6 +53,10 @@ impl InputDriver {
     const USUAL_DRAG_DURATION: Duration = Duration::from_millis(300);
     const SECONDS_HUMANS_LINGER: [f64; 2] = [0.0, 0.10];
     const SECONDS_HUMANS_PRESS: [f64; 2] = [0.06, 0.13];
+    const SECONDS_HUMANS_PRESS_KEY: [f64; 2] = [0.065, 0.12];
+    const SECONDS_HUMANS_HOLD_MODIFIER_AROUND_KEY: [f64; 2] = [0.05, 0.12];
+    const SECONDS_HUMANS_WAIT_BETWEEN_CHORDS: [f64; 2] = [0.09, 0.22];
+    const LONGEST_NAP_WITH_KEY_DOWN: Duration = Duration::from_millis(3);
     const MOUSE_TO_KEY_RELEASE: Duration = Duration::from_millis(50);
     const MOTION_INTERVAL: Duration = Duration::from_millis(8);
     const LONGEST_STEP: Duration = Duration::from_millis(20);
@@ -76,6 +86,14 @@ impl InputDriver {
 
     pub const fn moves_like_human(&self) -> bool {
         self.moves_like_human
+    }
+
+    pub const fn type_like_human(&mut self, is_wanted: bool) {
+        self.types_like_human = is_wanted;
+    }
+
+    pub const fn types_like_human(&self) -> bool {
+        self.types_like_human
     }
 
     pub fn approach(
@@ -116,6 +134,11 @@ impl InputDriver {
 
     pub fn move_to(&mut self, point: Point) -> Result<()> {
         Self::ensure_on_desktop(point)?;
+        AgentPointer::lead_to(point);
+        self.place_pointer_at(point)
+    }
+
+    fn place_pointer_at(&mut self, point: Point) -> Result<()> {
         let desktop = Monitors::whole_desktop();
         let normalize = |position: i32, size: i32| {
             let size = i64::from(size);
@@ -195,6 +218,7 @@ impl InputDriver {
             let step = Point::new(reached.x - sent.x, reached.y - sent.y);
             if step != Point::new(0, 0) {
                 Self::send(&[Self::mouse_input(MOUSEEVENTF_MOVE, step, 0)])?;
+                AgentPointer::lead_to(Self::cursor());
                 sent = reached;
             }
             if elapsed >= motion.duration() {
@@ -258,11 +282,26 @@ impl InputDriver {
     }
 
     pub fn press_chord(&mut self, chord: &KeyChord, hold: Duration, pacer: &Pacer) -> Result<()> {
-        self.while_holding(&chord.modifiers, UserGuard::AGENT_INPUT_MARK, |driver| {
-            driver.press_key(chord.key)?;
-            pacer.pause(hold.max(Self::PRESS_DURATION))?;
-            driver.release_key(chord.key)
+        let around_key = if chord.modifiers.is_empty() {
+            Duration::ZERO
+        } else {
+            self.time_of_human_hand(Self::SECONDS_HUMANS_HOLD_MODIFIER_AROUND_KEY)
+        };
+        let press_duration =
+            Self::PRESS_DURATION.max(self.time_of_human_hand(Self::SECONDS_HUMANS_PRESS_KEY));
+        self.while_letting_go_of_keys_soon(|driver| {
+            driver.while_holding(&chord.modifiers, UserGuard::AGENT_INPUT_MARK, |driver| {
+                pacer.pause(around_key)?;
+                driver.press_key(chord.key)?;
+                Self::pause_unless_user_steps_in(hold.max(press_duration), pacer)?;
+                driver.release_key(chord.key)?;
+                pacer.pause(around_key / 2)
+            })
         })
+    }
+
+    pub fn time_between_chords(&self) -> Duration {
+        self.time_of_human_hand(Self::SECONDS_HUMANS_WAIT_BETWEEN_CHORDS)
     }
 
     pub fn while_holding_with_mouse(
@@ -292,20 +331,107 @@ impl InputDriver {
         Self::send(&events)
     }
 
-    pub fn type_with_real_key(&mut self, character: char, pacer: &Pacer) -> Result<()> {
-        let chord = match character {
-            '\n' => KeyChord {
-                modifiers: Vec::new(),
-                key: VK_RETURN,
-            },
-            '\t' => KeyChord {
-                modifiers: Vec::new(),
-                key: VK_TAB,
-            },
-            _ => KeyParser::chord_for_character(character)?,
-        };
-        Self::send(&Self::events_that_make_input_methods_forget_unfinished_word())?;
-        self.press_chord(&chord, Self::PRESS_DURATION, pacer)
+    pub fn type_with_real_keys(&mut self, character: char, pacer: &Pacer) -> Result<()> {
+        let chords = KeyboardLayout::in_use()
+            .chords_for(character)
+            .with_context(|| {
+                format!(
+                    "the current keyboard layout has no key for '{character}'; leave method out to send it directly"
+                )
+            })?;
+        Self::protect_from_input_methods()?;
+        chords
+            .iter()
+            .try_for_each(|chord| self.press_chord(chord, Self::PRESS_DURATION, pacer))
+    }
+
+    pub fn play(
+        &mut self,
+        plan: &[TypingMoment],
+        stretch: f64,
+        pacer: &Pacer,
+        typed_count: &mut usize,
+    ) -> Result<()> {
+        let mut held: Vec<HeldKey> = Vec::new();
+        self.while_letting_go_of_keys_soon(|driver| {
+            let outcome =
+                driver.play_until_interrupted(plan, stretch, pacer, typed_count, &mut held);
+            held.iter().rev().for_each(|&key| {
+                let _ = driver.release_marked_key(key.key, Self::mark_for(key.reach));
+            });
+            outcome
+        })
+    }
+
+    fn play_until_interrupted(
+        &mut self,
+        plan: &[TypingMoment],
+        stretch: f64,
+        pacer: &Pacer,
+        typed_count: &mut usize,
+        held: &mut Vec<HeldKey>,
+    ) -> Result<()> {
+        let started_at = Instant::now();
+        let window = WindowFinder::active_id();
+        let _ = UserGuard::take_held_back_agent_keys();
+        for moment in plan {
+            let due = Duration::from_secs_f64(moment.at * stretch);
+            Self::pause_unless_user_steps_in(due.saturating_sub(started_at.elapsed()), pacer)?;
+            let must_stop =
+                UserGuard::has_user_reached_an_app() || WindowFinder::active_id() != window;
+            if must_stop {
+                return Ok(());
+            }
+            match moment.deed {
+                TypingDeed::Press(key) => {
+                    Self::protect_from_input_methods()?;
+                    self.press_marked_key(key.key, Self::mark_for(key.reach))?;
+                    held.push(key);
+                }
+                TypingDeed::Release(key) => {
+                    held.retain(|other| *other != key);
+                    self.release_marked_key(key.key, Self::mark_for(key.reach))?;
+                }
+                TypingDeed::Send(character) => Self::send(&Self::character_events(character))?,
+            }
+            if UserGuard::take_held_back_agent_keys() > 0 {
+                return Ok(());
+            }
+            if moment.ends_character {
+                *typed_count += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn pause_unless_user_steps_in(duration: Duration, pacer: &Pacer) -> Result<()> {
+        let started_at = Instant::now();
+        loop {
+            let rest = duration.saturating_sub(started_at.elapsed());
+            if rest.is_zero() || UserGuard::has_user_reached_an_app() {
+                return pacer.checkpoint();
+            }
+            pacer.pause(rest.min(Self::LONGEST_NAP_WITH_KEY_DOWN))?;
+        }
+    }
+
+    pub fn make_input_methods_forget_unfinished_word() -> Result<()> {
+        Self::send(&Self::events_that_make_input_methods_forget_unfinished_word())
+    }
+
+    fn protect_from_input_methods() -> Result<()> {
+        if UserGuard::has_met_input_method() {
+            Self::make_input_methods_forget_unfinished_word()
+        } else {
+            Ok(())
+        }
+    }
+
+    const fn mark_for(reach: KeyReach) -> usize {
+        match reach {
+            KeyReach::Everything => UserGuard::AGENT_INPUT_MARK,
+            KeyReach::OtherHooksOnly => UserGuard::AGENT_KEY_FOR_OTHER_HOOKS_ONLY_MARK,
+        }
     }
 
     pub const fn is_holding_anything(&self) -> bool {
@@ -378,20 +504,26 @@ impl InputDriver {
         must_give_way: impl Fn() -> bool,
     ) -> Result<bool> {
         let desktop = Monitors::whole_desktop();
+        let clock = DisplayClock::read();
         let mut elapsed = Duration::ZERO;
         let mut travelled = 0.0;
         loop {
-            let place = desktop.nearest_point_to(motion.place_at(elapsed));
-            let distance = motion.distance_at(elapsed);
+            let seen_at = elapsed + DisplayClock::time_until_cursor_is_seen();
+            let outline_seen_at = elapsed + clock.time_until_window_is_seen();
+            let [place, place_of_outline] = [seen_at, outline_seen_at]
+                .map(|moment| desktop.nearest_point_to(motion.place_at(moment)));
+            let distance = motion.distance_at(seen_at);
             let corners = motion.route().corners_cut_between(travelled, distance);
             self.turn_at(&corners, pacer)?;
             travelled = distance.max(travelled);
             let moved_at = Instant::now();
-            self.move_to(place)?;
-            if elapsed >= motion.duration() {
+            AgentPointer::lead_to(place_of_outline);
+            self.place_pointer_at(place)?;
+            if seen_at >= motion.duration() {
                 return Ok(true);
             }
-            elapsed += Self::time_until_next_place(moved_at, pacer)?;
+            pacer.pause(clock.time_until_step(Self::MOTION_INTERVAL))?;
+            elapsed += moved_at.elapsed().min(Self::LONGEST_STEP);
             if must_give_way() {
                 return Ok(false);
             }
@@ -432,6 +564,14 @@ impl InputDriver {
         }
     }
 
+    fn time_of_human_hand(&self, seconds: [f64; 2]) -> Duration {
+        if self.types_like_human {
+            Duration::from_secs_f64(Chance::new().between(seconds))
+        } else {
+            Duration::ZERO
+        }
+    }
+
     fn scale_here() -> u32 {
         Monitors::scale_percent_at(Self::cursor())
     }
@@ -467,7 +607,26 @@ impl InputDriver {
         outcome
     }
 
+    fn while_letting_go_of_keys_soon(
+        &mut self,
+        act: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        self.lets_go_of_keys_soon = true;
+        let outcome = act(self);
+        self.lets_go_of_keys_soon = false;
+        self.note_keys_let_go_soon(0);
+        outcome
+    }
+
+    fn note_keys_let_go_soon(&mut self, count: usize) {
+        self.keys_let_go_soon = count;
+        UserGuard::note_keys_agent_lets_go_soon(count);
+    }
+
     fn press_marked_key(&mut self, key: VIRTUAL_KEY, mark: usize) -> Result<()> {
+        if self.lets_go_of_keys_soon {
+            self.note_keys_let_go_soon(self.keys_let_go_soon + 1);
+        }
         Self::send(&[Self::key_input(key, KEYBD_EVENT_FLAGS::default(), mark)])?;
         self.held_keys.push(key);
         Ok(())
@@ -475,7 +634,11 @@ impl InputDriver {
 
     fn release_marked_key(&mut self, key: VIRTUAL_KEY, mark: usize) -> Result<()> {
         self.held_keys.retain(|held| *held != key);
-        Self::send(&[Self::key_input(key, KEYEVENTF_KEYUP, mark)])
+        let outcome = Self::send(&[Self::key_input(key, KEYEVENTF_KEYUP, mark)]);
+        if self.lets_go_of_keys_soon {
+            self.note_keys_let_go_soon(self.keys_let_go_soon.saturating_sub(1));
+        }
+        outcome
     }
 
     fn keep_apart_from_last_click(&self, count: u32, pacer: &Pacer) -> Result<()> {
@@ -569,7 +732,7 @@ impl InputDriver {
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: key,
-                    wScan: unsafe { MapVirtualKeyW(u32::from(key.0), MAPVK_VK_TO_VSC) } as u16,
+                    wScan: KeyboardLayout::scan_code_in_use(key),
                     dwFlags: direction | reach,
                     time: 0,
                     dwExtraInfo: UserGuard::sign_for_this_process(mark),

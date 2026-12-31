@@ -1,5 +1,6 @@
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
 use windows::Win32::UI::Accessibility::IUIAutomationElement;
 
 use super::constants::{LINK_ROLE, SPLIT_BUTTON_ROLE, UNKNOWN_ROLE};
@@ -26,6 +27,19 @@ impl ElementId {
 impl fmt::Display for ElementId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}{}", Self::PREFIX, self.0)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Passage {
+    pub above: Vec<String>,
+    pub pointed_at: Vec<String>,
+    pub below: Vec<String>,
+}
+
+impl Passage {
+    pub const fn is_empty(&self) -> bool {
+        self.above.is_empty() && self.pointed_at.is_empty() && self.below.is_empty()
     }
 }
 

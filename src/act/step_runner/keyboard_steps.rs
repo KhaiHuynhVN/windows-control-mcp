@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use super::StepRunner;
 use crate::act::models::{Action, Step, TypingMethod};
@@ -41,6 +41,9 @@ impl StepRunner<'_> {
         }
         match step.method.unwrap_or_default() {
             TypingMethod::Paste => self.paste(text),
+            _ if self.desktop.input.types_like_human() => {
+                self.type_like_human(text, step.ms.map(Duration::from_millis))
+            }
             method => self.type_in_bursts(text, method),
         }
     }
@@ -53,9 +56,12 @@ impl StepRunner<'_> {
         }
         Self::ensure_typing_reaches_window()?;
         let hold = Duration::from_millis(step.ms.unwrap_or_default());
-        chords
-            .iter()
-            .try_for_each(|chord| self.press_chord(chord, hold))?;
+        chords.iter().enumerate().try_for_each(|(index, chord)| {
+            if index > 0 {
+                self.pacer.pause(self.desktop.input.time_between_chords())?;
+            }
+            self.press_chord(chord, hold)
+        })?;
         if chords.iter().any(KeyChord::leaves_current_window) {
             self.focus.front.work_in_whatever_comes();
         }
@@ -77,56 +83,6 @@ impl StepRunner<'_> {
             .try_for_each(|key| self.desktop.input.release_key(key))
     }
 
-    fn type_in_bursts(&mut self, text: &str, method: TypingMethod) -> Result<()> {
-        let characters: Vec<char> = text
-            .chars()
-            .filter(|&character| character != '\r')
-            .collect();
-        let uses_real_keys = method == TypingMethod::Keys;
-        let burst_length = if uses_real_keys {
-            1
-        } else {
-            InputDriver::CHARACTERS_PER_BURST
-        };
-        let mut typed_count = 0;
-        let mut type_everything = || -> Result<()> {
-            while typed_count < characters.len() {
-                let rest = &characters[typed_count..];
-                let burst = &rest[..rest.len().min(burst_length)];
-                let held_back_keys = self.send(|input, pacer| {
-                    if uses_real_keys {
-                        input.type_with_real_key(burst[0], pacer)
-                    } else {
-                        InputDriver::type_burst(burst)
-                    }
-                })?;
-                typed_count += Self::count_delivered(burst, held_back_keys);
-                self.pacer.pause(InputDriver::TYPING_INTERVAL)?;
-            }
-            Ok(())
-        };
-        type_everything().with_context(|| {
-            format!(
-                "{typed_count} of {} characters were typed",
-                characters.len()
-            )
-        })
-    }
-
-    fn count_delivered(burst: &[char], held_back_keys: usize) -> usize {
-        let count_keys = |characters: &[char]| -> usize {
-            characters
-                .iter()
-                .map(|character| character.len_utf16())
-                .sum()
-        };
-        let delivered_keys = count_keys(burst).saturating_sub(held_back_keys);
-        (0..=burst.len())
-            .rev()
-            .find(|&count| count_keys(&burst[..count]) <= delivered_keys)
-            .unwrap_or_default()
-    }
-
     fn press_chord(&mut self, chord: &KeyChord, hold: Duration) -> Result<()> {
         self.send_until_delivered(|input, pacer| input.press_chord(chord, hold, pacer))
     }
@@ -139,7 +95,10 @@ impl StepRunner<'_> {
         Ok(())
     }
 
-    fn send(&mut self, send: impl FnOnce(&mut InputDriver, &Pacer) -> Result<()>) -> Result<usize> {
+    pub(super) fn send(
+        &mut self,
+        send: impl FnOnce(&mut InputDriver, &Pacer) -> Result<()>,
+    ) -> Result<usize> {
         self.pacer.give_way_before_keys()?;
         let _ = UserGuard::take_held_back_agent_keys();
         send(&mut self.desktop.input, self.pacer)?;

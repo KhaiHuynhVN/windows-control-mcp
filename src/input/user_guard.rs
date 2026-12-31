@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::thread;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -15,9 +15,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetCursorPos, GetForegroundWindow, HC_ACTION, HOOKPROC, KBDLLHOOKSTRUCT,
-    LLKHF_INJECTED, LLMHF_INJECTED, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWS_HOOK_ID,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WINDOWS_HOOK_ID, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
+    WM_XBUTTONUP,
 };
 
 use super::block_switch::BlockSwitch;
@@ -55,12 +56,14 @@ impl UserGuard {
         Self::AGENT_KEY_FOR_OTHER_HOOKS_ONLY_MARK,
     ];
     const BITS_OF_MARK: u32 = 32;
+    const NO_WAY_TO_CANCEL: &'static str = "the user could not cancel with Esc";
     const IDLE_AFTER_MOUSE_MS: u64 = 500;
     const IDLE_AFTER_KEYS_MS: u64 = 1000;
     const JITTER_PIXELS: i32 = 5;
     const TRAVEL_MEMORY_MS: u64 = 400;
     const CLOCK_TOLERANCE_MS: u64 = 60;
     const TIME_TO_READ_KEYS_MS: u64 = 80;
+    const NAP_BETWEEN_HOOK_CALLS: Duration = Duration::from_millis(1);
     const LEFT_BUTTON: u32 = 1;
     const RIGHT_BUTTON: u32 = 2;
     const MIDDLE_BUTTON: u32 = 4;
@@ -75,11 +78,13 @@ impl UserGuard {
         [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2];
     const MODIFIER_KEYS: [VIRTUAL_KEY; 5] = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN];
     const COMMAND_KEYS: [VIRTUAL_KEY; 4] = [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN];
-    const PASS_WITHOUT_ASKING_OTHER_HOOKS: LRESULT = LRESULT(0);
+    const TIME_FOR_LATE_ANSWERS_MS: u64 = 60;
+    const LET_THROUGH: LRESULT = LRESULT(0);
+    const HOLD_BACK: LRESULT = LRESULT(1);
 
     pub fn listen_for_hotkey() -> Result<HookThread> {
         BlockSwitch::prepare()?;
-        HookThread::start(&HOTKEY_HOOK)
+        HookThread::start(&HOTKEY_HOOK).context(Self::NO_WAY_TO_CANCEL)
     }
 
     pub fn sign_for_this_process(mark: usize) -> usize {
@@ -99,7 +104,7 @@ impl UserGuard {
         STATE.has_user_left_typing_place.store(false, SeqCst);
         STATE.held_back_agent_keys.store(0, SeqCst);
         let watch = ActWatch {
-            _hooks: HookThread::start(&ACT_HOOKS)?,
+            _hooks: HookThread::start(&ACT_HOOKS).context(Self::NO_WAY_TO_CANCEL)?,
         };
         STATE.is_acting.store(true, SeqCst);
         Self::learn_what_user_did_before();
@@ -189,6 +194,10 @@ impl UserGuard {
         STATE.is_agent_holding_button.load(SeqCst)
     }
 
+    pub fn note_keys_agent_lets_go_soon(count: usize) {
+        STATE.keys_agent_lets_go_soon.store(count, SeqCst);
+    }
+
     pub fn note_agent_input() {
         STATE.last_agent_input_ms.store(Self::now_ms(), SeqCst);
     }
@@ -211,7 +220,7 @@ impl UserGuard {
         }
     }
 
-    fn has_user_reached_an_app() -> bool {
+    pub fn has_user_reached_an_app() -> bool {
         STATE.has_user_clicked.load(SeqCst) || STATE.has_user_typed.load(SeqCst)
     }
 
@@ -261,8 +270,9 @@ impl UserGuard {
     unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, details: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32 {
             let event = unsafe { &*(details.0 as *const MSLLHOOKSTRUCT) };
-            let is_from_any_agent = Self::agent_mark_in(event.dwExtraInfo).is_some();
-            if !is_from_any_agent && Self::must_hold_back_mouse(event, message.0 as u32) {
+            if !Self::is_from_agent(event.dwExtraInfo)
+                && Self::must_hold_back_mouse(event, message.0 as u32)
+            {
                 return LRESULT(1);
             }
         }
@@ -270,48 +280,100 @@ impl UserGuard {
     }
 
     unsafe extern "system" fn on_keyboard(code: i32, message: WPARAM, details: LPARAM) -> LRESULT {
-        if code == HC_ACTION as i32 {
-            let event = unsafe { &*(details.0 as *const KBDLLHOOKSTRUCT) };
-            let mark = Self::agent_mark_in(event.dwExtraInfo);
-            let is_from_agent_of_another_process =
-                mark.is_some_and(|mark| event.dwExtraInfo != Self::sign_for_this_process(mark));
-            if is_from_agent_of_another_process {
-                return unsafe { CallNextHookEx(None, code, message, details) };
-            }
-            if mark == Some(Self::AGENT_KEY_FOR_OTHER_HOOKS_ONLY_MARK) {
-                unsafe { CallNextHookEx(None, code, message, details) };
-                return LRESULT(1);
-            }
-            let is_press = matches!(message.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-            let is_for_app_only = mark == Some(Self::AGENT_KEY_FOR_APP_ONLY_MARK);
-            let is_from_agent = mark.is_some();
-            let may_land_elsewhere = is_from_agent && is_press && !is_for_app_only;
-            let must_hold_back = if is_from_agent {
-                may_land_elsewhere && Self::must_hold_back_agent_key()
+        let ask_next_hook = || unsafe { CallNextHookEx(None, code, message, details) };
+        if code != HC_ACTION as i32 {
+            return ask_next_hook();
+        }
+        let event = unsafe { &*(details.0 as *const KBDLLHOOKSTRUCT) };
+        let is_press = matches!(message.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        let Some(mark) = Self::agent_mark_in(event.dwExtraInfo) else {
+            let must_hold_back =
+                Self::answers_agents_key(event) || Self::must_hold_back_key(event, is_press);
+            return if must_hold_back {
+                Self::HOLD_BACK
             } else {
-                Self::must_hold_back_key(event, is_press)
+                Self::ask_about_key(false, ask_next_hook)
             };
-            if must_hold_back {
-                return LRESULT(1);
+        };
+        let is_from_another_process = event.dwExtraInfo != Self::sign_for_this_process(mark);
+        let is_judged_already = STATE.is_asking_about_agents_key.load(SeqCst);
+        if is_from_another_process || is_judged_already {
+            return ask_next_hook();
+        }
+        let key = VIRTUAL_KEY(event.vkCode as u16);
+        match mark {
+            Self::AGENT_KEY_FOR_OTHER_HOOKS_ONLY_MARK => {
+                Self::ask_about_key(true, ask_next_hook);
+                Self::HOLD_BACK
             }
-            let is_agent_typing =
-                is_from_agent && Self::types_a_character(VIRTUAL_KEY(event.vkCode as u16));
-            if is_for_app_only || is_agent_typing {
-                return Self::PASS_WITHOUT_ASKING_OTHER_HOOKS;
+            Self::AGENT_KEY_FOR_APP_ONLY_MARK => {
+                if Self::is_only_modifier_held(key) {
+                    Self::ask_about_key(true, ask_next_hook);
+                }
+                Self::LET_THROUGH
             }
-            if may_land_elsewhere {
-                let answer = unsafe { CallNextHookEx(None, code, message, details) };
-                let is_held_back_already = answer.0 != 0;
-                let has_user_stepped_in_meanwhile =
-                    !is_held_back_already && Self::must_hold_back_agent_key();
-                return if has_user_stepped_in_meanwhile {
-                    LRESULT(1)
-                } else {
-                    answer
-                };
+            _ => Self::judge_agents_key(key, is_press, ask_next_hook),
+        }
+    }
+
+    fn judge_agents_key(
+        key: VIRTUAL_KEY,
+        is_press: bool,
+        ask_next_hook: impl Fn() -> LRESULT,
+    ) -> LRESULT {
+        if is_press && Self::must_hold_back_agent_key() {
+            return Self::HOLD_BACK;
+        }
+        let answer = Self::ask_about_key(true, ask_next_hook);
+        let has_user_stepped_in_meanwhile = is_press && Self::must_hold_back_agent_key();
+        if has_user_stepped_in_meanwhile {
+            return Self::HOLD_BACK;
+        }
+        let is_taken = answer.0 != 0;
+        let is_typing = Self::types_a_character(key);
+        let has_input_method_answered = STATE.has_input_method_answered.load(SeqCst);
+        if is_taken && is_typing {
+            STATE.has_met_input_method.store(true, SeqCst);
+            if !has_input_method_answered {
+                STATE
+                    .late_answers_until_ms
+                    .store(Self::now_ms() + Self::TIME_FOR_LATE_ANSWERS_MS, SeqCst);
             }
         }
-        unsafe { CallNextHookEx(None, code, message, details) }
+        if is_typing || has_input_method_answered {
+            Self::LET_THROUGH
+        } else {
+            answer
+        }
+    }
+
+    fn ask_about_key(is_from_agent: bool, ask_next_hook: impl Fn() -> LRESULT) -> LRESULT {
+        if is_from_agent {
+            STATE.has_input_method_answered.store(false, SeqCst);
+        }
+        let was_asking = STATE.is_asking_about_agents_key.swap(is_from_agent, SeqCst);
+        let answer = ask_next_hook();
+        STATE.is_asking_about_agents_key.store(was_asking, SeqCst);
+        answer
+    }
+
+    fn answers_agents_key(event: &KBDLLHOOKSTRUCT) -> bool {
+        if Self::is_from_keyboard(event) {
+            return false;
+        }
+        let is_answer = STATE.is_asking_about_agents_key.load(SeqCst);
+        if is_answer {
+            STATE.has_input_method_answered.store(true, SeqCst);
+        }
+        is_answer || Self::now_ms() < STATE.late_answers_until_ms.load(SeqCst)
+    }
+
+    pub fn has_met_input_method() -> bool {
+        STATE.has_met_input_method.load(SeqCst)
+    }
+
+    pub fn is_from_agent(signature: usize) -> bool {
+        Self::agent_mark_in(signature).is_some()
     }
 
     fn agent_mark_in(signature: usize) -> Option<usize> {
@@ -323,6 +385,25 @@ impl UserGuard {
     fn types_a_character(key: VIRTUAL_KEY) -> bool {
         let character = unsafe { MapVirtualKeyW(u32::from(key.0), MAPVK_VK_TO_CHAR) };
         character >= u32::from(b' ') && !Self::is_any_down(&Self::COMMAND_KEYS)
+    }
+
+    fn is_only_modifier_held(key: VIRTUAL_KEY) -> bool {
+        let modifier = Self::modifier_of(key);
+        let is_other_modifier_held = Self::MODIFIER_KEYS
+            .into_iter()
+            .filter(|&other| Self::modifier_of(other) != modifier)
+            .any(|other| Self::is_any_down(&[other]));
+        modifier != 0 && !is_other_modifier_held
+    }
+
+    const fn modifier_of(key: VIRTUAL_KEY) -> u32 {
+        match key {
+            VK_CONTROL | VK_LCONTROL | VK_RCONTROL => Self::CONTROL,
+            VK_MENU | VK_LMENU | VK_RMENU => Self::ALT,
+            VK_SHIFT | VK_LSHIFT | VK_RSHIFT => Self::SHIFT,
+            VK_LWIN | VK_RWIN => Self::WINDOWS,
+            _ => 0,
+        }
     }
 
     fn must_hold_back_mouse(event: &MSLLHOOKSTRUCT, message: u32) -> bool {
@@ -368,7 +449,7 @@ impl UserGuard {
         if is_press {
             STATE.user_buttons.fetch_or(button, SeqCst);
             STATE.has_user_clicked.store(true, SeqCst);
-            Self::let_app_read_agents_last_keys();
+            Self::let_agent_finish_its_keys(true);
         } else {
             STATE.user_buttons.fetch_and(!button, SeqCst);
         }
@@ -376,11 +457,26 @@ impl UserGuard {
         false
     }
 
-    fn let_app_read_agents_last_keys() {
-        let since_last_key = Self::now_ms().saturating_sub(STATE.last_agent_key_ms.load(SeqCst));
-        thread::sleep(Duration::from_millis(
-            Self::TIME_TO_READ_KEYS_MS.saturating_sub(since_last_key),
-        ));
+    fn let_agent_finish_its_keys(may_focus_move: bool) {
+        let deadline = Self::now_ms() + Self::TIME_TO_READ_KEYS_MS;
+        while Self::now_ms() < deadline {
+            let since_last_key =
+                Self::now_ms().saturating_sub(STATE.last_agent_key_ms.load(SeqCst));
+            let has_app_read_keys = since_last_key >= Self::TIME_TO_READ_KEYS_MS;
+            let has_agent_let_go = STATE.keys_agent_lets_go_soon.load(SeqCst) == 0;
+            if has_agent_let_go && (has_app_read_keys || !may_focus_move) {
+                return;
+            }
+            Self::let_other_hook_calls_through();
+            thread::sleep(Self::NAP_BETWEEN_HOOK_CALLS);
+        }
+    }
+
+    fn let_other_hook_calls_through() {
+        let mut message = MSG::default();
+        unsafe {
+            let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+        }
     }
 
     fn must_hold_back_agent_key() -> bool {
@@ -399,28 +495,26 @@ impl UserGuard {
         if key == VK_ESCAPE {
             return Self::must_hold_back_escape(is_press);
         }
-        let modifier = match key {
-            VK_CONTROL | VK_LCONTROL | VK_RCONTROL => Self::CONTROL,
-            VK_MENU | VK_LMENU | VK_RMENU => Self::ALT,
-            VK_SHIFT | VK_LSHIFT | VK_RSHIFT => Self::SHIFT,
-            VK_LWIN | VK_RWIN => Self::WINDOWS,
-            _ => 0,
-        };
+        let modifier = Self::modifier_of(key);
         if is_press {
             STATE.user_modifiers.fetch_or(modifier, SeqCst);
         } else {
             STATE.user_modifiers.fetch_and(!modifier, SeqCst);
         }
-        let is_physical = !event.flags.contains(LLKHF_INJECTED);
-        if is_physical && is_press {
+        if is_press && Self::is_from_keyboard(event) {
             STATE.last_user_key_ms.store(Self::now_ms(), SeqCst);
             STATE.has_user_typed.store(true, SeqCst);
-            if Self::leaves_typing_place(key, modifier) {
+            let may_move_focus = Self::leaves_typing_place(key, modifier);
+            if may_move_focus {
                 STATE.has_user_left_typing_place.store(true, SeqCst);
-                Self::let_app_read_agents_last_keys();
             }
+            Self::let_agent_finish_its_keys(may_move_focus);
         }
         false
+    }
+
+    fn is_from_keyboard(event: &KBDLLHOOKSTRUCT) -> bool {
+        !event.flags.contains(LLKHF_INJECTED)
     }
 
     fn leaves_typing_place(key: VIRTUAL_KEY, modifier: u32) -> bool {

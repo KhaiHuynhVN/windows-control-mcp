@@ -1,9 +1,14 @@
-use anyhow::{Context, Result};
-use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use std::sync::atomic::AtomicU32;
+
+use anyhow::{Context, Result, ensure};
+use windows::Win32::Foundation::{HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::System::Memory::{
+    CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE,
+};
 use windows::Win32::System::Threading::{CreateEventW, CreateMutexW};
 use windows::core::{PCWSTR, w};
 
@@ -19,6 +24,26 @@ impl SharedObjects {
 
     pub fn mutex(name: PCWSTR) -> Result<HANDLE> {
         Self::create(|attributes| unsafe { CreateMutexW(Some(attributes), false, name) })
+    }
+
+    pub fn number(name: PCWSTR) -> Result<&'static AtomicU32> {
+        let size = size_of::<AtomicU32>();
+        let memory = Self::create(|attributes| unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                Some(attributes),
+                PAGE_READWRITE,
+                0,
+                size as u32,
+                name,
+            )
+        })?;
+        let number = unsafe { MapViewOfFile(memory, FILE_MAP_WRITE, 0, 0, size) }.Value;
+        ensure!(
+            !number.is_null(),
+            "Windows could not open the memory shared between agents"
+        );
+        Ok(unsafe { AtomicU32::from_ptr(number.cast()) })
     }
 
     fn create(

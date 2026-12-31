@@ -304,7 +304,7 @@ pub struct Step {
     pub region: Option<[f64; 4]>,
 
     #[schemars(
-        description = "wait: how long. key: how long to hold. drag, move: how long the motion takes."
+        description = "wait: how long. key: how long to hold. drag, move: how long the motion takes. type: how long the typing takes, with human_keyboard."
     )]
     pub ms: Option<u64>,
 
@@ -356,4 +356,9 @@ pub struct ActRequest {
 
     #[schemars(description = "The mouse moves beautifully as it travels.")]
     pub human_mouse: Option<bool>,
+
+    #[schemars(
+        description = "Keys are pressed one by one in the uneven rhythm of a person, and on-screen keyboards show them. A long text takes minutes."
+    )]
+    pub human_keyboard: Option<bool>,
 }

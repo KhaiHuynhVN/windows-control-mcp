@@ -1,10 +1,8 @@
 use anyhow::{Context, Result, bail, ensure};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT, VkKeyScanExW,
-};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
 use super::constants::NAMED_KEYS;
+use super::keyboard_layout::KeyboardLayout;
 use super::models::KeyChord;
 
 pub struct KeyParser;
@@ -12,7 +10,6 @@ pub struct KeyParser;
 impl KeyParser {
     const SEPARATOR: char = '+';
     const WORD_JOINER: char = '_';
-    const SHIFT_STATES: [(u8, VIRTUAL_KEY); 3] = [(1, VK_SHIFT), (2, VK_CONTROL), (4, VK_MENU)];
 
     pub fn chords(text: &str) -> Result<Vec<KeyChord>> {
         let chords = text
@@ -28,25 +25,6 @@ impl KeyParser {
             .into_iter()
             .flat_map(|chord| [chord.modifiers, vec![chord.key]].concat())
             .collect())
-    }
-
-    pub fn chord_for_character(character: char) -> Result<KeyChord> {
-        let mut units = [0u16; 2];
-        let scan = match character.encode_utf16(&mut units) {
-            [unit] => Self::scan(*unit),
-            _ => None,
-        };
-        let (code, shift_state) = scan.with_context(|| {
-            format!("the current keyboard layout has no key for '{character}'; use do=type instead")
-        })?;
-        Ok(KeyChord {
-            modifiers: Self::SHIFT_STATES
-                .iter()
-                .filter(|(bit, _)| shift_state & bit != 0)
-                .map(|&(_, key)| key)
-                .collect(),
-            key: VIRTUAL_KEY(u16::from(code)),
-        })
     }
 
     fn chord(text: &str) -> Result<KeyChord> {
@@ -94,19 +72,15 @@ impl KeyParser {
         }
         let mut characters = lowercase_name.chars();
         match (characters.next(), characters.next()) {
-            (Some(character), None) => Self::chord_for_character(character),
+            (Some(character), None) => KeyboardLayout::chord_in_use_for(character)
+                .with_context(|| {
+                    format!(
+                        "the current keyboard layout has no key for '{character}'; use do=type instead"
+                    )
+                }),
             _ => bail!(
                 "unknown key \"{name}\"; examples: ctrl+s, alt+f4, win+d, shift+tab, enter, esc, f5, pagedown"
             ),
         }
-    }
-
-    fn scan(unit: u16) -> Option<(u8, u8)> {
-        let result = unsafe {
-            let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
-            VkKeyScanExW(unit, GetKeyboardLayout(thread))
-        };
-        let [code, shift_state] = result.to_le_bytes();
-        (result != -1).then_some((code, shift_state))
     }
 }

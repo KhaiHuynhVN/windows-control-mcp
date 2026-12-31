@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-use super::models::{CursorImage, CursorPixel};
+use super::models::CursorImage;
 use crate::geometry::Area;
 use crate::screen::{BitmapCanvas, Frame, Monitors};
 
@@ -18,6 +18,7 @@ pub struct CursorImageReader;
 impl CursorImageReader {
     const USUAL_BASE_SIZE: u32 = 32;
     const GREEN: usize = 1;
+    const HALF: i32 = 128;
 
     pub fn read(cursor: HCURSOR, scale_percent: u32) -> Result<CursorImage> {
         let native_area = Self::area_around_hot_spot(cursor)?;
@@ -72,29 +73,19 @@ impl CursorImageReader {
         let area = Self::area_around_hot_spot(copy)?;
         let on_white = Self::drawn_over(copy, area, u8::MAX)?;
         let on_black = Self::drawn_over(copy, area, u8::MIN)?;
-        let pixels = on_white
+        let solid_pixels = on_white
             .chunks_exact(Frame::BYTES_PER_PIXEL)
             .zip(on_black.chunks_exact(Frame::BYTES_PER_PIXEL))
-            .map(|(on_white, on_black)| Self::pixel(on_white[Self::GREEN], on_black[Self::GREEN]))
+            .map(|(on_white, on_black)| {
+                let what_shows_through =
+                    i32::from(on_white[Self::GREEN]) - i32::from(on_black[Self::GREEN]);
+                what_shows_through < Self::HALF
+            })
             .collect();
         Ok(CursorImage {
             area_around_hot_spot: area,
-            pixels,
+            solid_pixels,
         })
-    }
-
-    fn pixel(on_white: u8, on_black: u8) -> CursorPixel {
-        let [on_white, on_black] = [on_white, on_black].map(|channel| f64::from(channel) / 255.0);
-        let inverts_what_is_below = on_white < on_black;
-        let opacity = (1.0 - on_white + on_black).min(1.0);
-        CursorPixel {
-            opacity,
-            brightness: if inverts_what_is_below || opacity == 0.0 {
-                0.0
-            } else {
-                (on_black / opacity).min(1.0)
-            },
-        }
     }
 
     fn drawn_over(cursor: HCURSOR, area: Area, background: u8) -> Result<Vec<u8>> {

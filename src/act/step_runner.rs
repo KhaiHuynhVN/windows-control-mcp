@@ -3,6 +3,7 @@ mod control_steps;
 mod keyboard_steps;
 mod mouse_steps;
 mod picture_steps;
+mod typing_steps;
 mod window_steps;
 
 use std::borrow::Cow;

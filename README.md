@@ -34,7 +34,7 @@ The `.exe` needs nothing else to run. On another 64-bit PC with Windows 10 (vers
 
 ## You stay in charge
 
-The pointer turns orange while the agent is in control.
+An orange outline surrounds the pointer while the agent is in control. Only you see it: screenshots, recordings and screen sharing show the normal pointer.
 
 | You | The agent |
 |---|---|
@@ -83,6 +83,8 @@ Steps stay in the window the agent looked at, opened or activated. If that windo
 
 Set `human_mouse` to `true` and the mouse moves beautifully as it travels.
 
+Set `human_keyboard` to `true` and text is typed key by key in the uneven rhythm of a person. On-screen keyboards and key viewers show every key. `ms` sets how long the typing takes.
+
 ```json
 {
   "steps": [
@@ -97,7 +99,7 @@ Set `human_mouse` to `true` and the mouse moves beautifully as it travels.
 
 ### `watch`
 
-Returns the moments when the picture changed and the windows that opened or closed. `mode` is `now` (default), or `start`, `read` and `stop` to record in the background.
+Returns the moments when the picture changed and the windows that opened or closed. `mode` is `now` (default), or `start`, `read` and `stop` to record in the background, or `ring` and `ring_off` to let you [ring for the agent](#ring-for-the-agent).
 
 `read` with `seconds` waits until something has changed since the last read and stands still again. If nothing changed, it returns no image.
 
@@ -111,22 +113,40 @@ Shows text in a panel on top of every window, like a teleprompter. Clicks go thr
 | `place` | `top` (default), `center`, `bottom`, `left`, `right`, `top_left`, `top_right`, `bottom_left`, `bottom_right` |
 | `monitor` | number of the monitor, default the main one |
 | `width_percent`, `height_percent` | the most room the panel may take, default 50 and 35 |
-| `font_size`, `opacity` | default 26 and 0.85 |
-| `words_per_minute` | speed of a text that is too long for the panel and scrolls, default 180 |
+| `font_size` | default 16 |
+| `opacity` | how solid the background is, 0 to 1; default 0: only a dark edge hugs the letters and the screen shows through everywhere else |
+| `words_per_minute` | for a script to read aloud: a text that is too long for the panel scrolls by itself at this speed, usually 180 |
+
+| Press | To |
+|---|---|
+| `Ctrl+Alt+]` | turn to the next page of a text that is too long for the panel |
+| `Ctrl+Alt+[` | turn back; a scrolling script goes on from there after 2 seconds |
+| <code>Ctrl+Alt+`</code> | hide the text, for example before you take a photo of the screen, and again to bring it back |
+
+While the text is hidden, a scrolling script waits and new texts stay hidden too.
 
 The text disappears when the server stops.
 
-To have the agent answer whatever comes up in one place:
+### Ring for the agent
 
-1. `{ "mode": "start", "region": [x, y, width, height] }` with `watch`, once.
-2. `{ "mode": "read", "seconds": 60, "frames": 1 }` with `watch`, again and again.
-3. `{ "text": "..." }` with `show_text`, whenever there is something to answer.
+Tell the agent to wait for your ring, then work as usual. It looks at your screen only when you ring, and answers on the screen.
+
+1. Hold `Ctrl` or `Alt` and left-click 3 times quickly on what you want answered.
+2. The screen says `Đang xem…`, then the answer takes its place.
+
+The clicks also reach the app below, so ring on a text or an empty place, not on a link or a button.
+
+The agent gets a picture of that monitor, the place you clicked and the text there. A ring while the agent is busy waits for its next turn. If several agents wait, the one that started to wait last answers.
+
+The agent does this with `{ "mode": "ring" }` of `watch` and `{ "text": "..." }` of `show_text`, again and again. `{ "mode": "ring_off" }` ends it.
 
 ## Limits
 
 - UAC prompts, the lock screen and copy-protected content cannot be captured or controlled.
 - A window that blocks screenshots is missing from the picture, but its elements can still be read and used.
-- A camera pointed at the screen still sees the text of `show_text`.
+- A camera pointed at the screen, or a projector that mirrors it, still shows the text of `show_text` and the orange outline.
+- `human_keyboard` sends characters that the current keyboard layout does not have, such as emoji, without a key press.
+- A ring on the window of an app that runs as administrator is not heard; ring on another window.
 - You and the agent share one mouse pointer.
 - When an app waits for the network and shows no sign of it, `act` cannot tell that it has not finished; it only reports how little of the picture changed.
 - `ocr` reads only the languages installed in Windows.

@@ -18,6 +18,10 @@ pub fn with_joined_marks(text: String) -> String {
     }
 }
 
+pub fn with_separate_marks(text: &str) -> String {
+    normalize(text, NormalizationD)
+}
+
 pub fn with_tidy_lines(text: &str) -> String {
     text.replace(PLACE_OF_EMBEDDED_OBJECT, "")
         .trim_end()

@@ -140,7 +140,7 @@ impl SpotInspector {
         })
     }
 
-    fn element_at(&self, point: Point) -> Option<UiElement> {
+    pub fn element_at(&self, point: Point) -> Option<UiElement> {
         unsafe { self.automation.ElementFromPoint(point.into()) }
             .ok()
             .map(UiElement::new)

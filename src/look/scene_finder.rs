@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use super::models::LookRequest;
 use crate::desktop::Desktop;
 use crate::element::ElementId;
-use crate::geometry::Area;
+use crate::geometry::{Area, Point};
 use crate::screen::{Detail, Monitor, Monitors, Zoom};
 use crate::view::{Scene, View, ViewBook};
 use crate::window::{WindowFinder, WindowInfo, WindowState};
@@ -55,6 +55,14 @@ impl SceneFinder {
             .or_else(|| monitors.first())
             .map(|monitor| Self::of_monitor(monitor, detail))
             .context("no monitor is connected")
+    }
+
+    pub fn monitor_at(point: Point, detail: Detail) -> Result<Scene> {
+        Monitors::list()
+            .iter()
+            .find(|monitor| monitor.area.contains(point))
+            .map(|monitor| Self::of_monitor(monitor, detail))
+            .context("no monitor shows that point")
     }
 
     pub fn active_window(detail: Detail) -> Result<Scene> {
